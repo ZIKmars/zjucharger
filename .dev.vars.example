@@ -1,0 +1,6 @@
+# 本地开发密钥（拷贝为 .dev.vars 后使用，线上通过 `npx wrangler secret put MASTER_KEY` 配置）
+# MASTER_KEY 用于 AES-256-GCM 加密用户的 openId 与签发登录会话，请换成任意 32 位以上随机字符串
+MASTER_KEY="replace-with-a-long-random-secret-at-least-32-chars"
+
+# 可选：如果只想让熟人/室友绑定新账号，可以设置邀请码；留空则知道网址即可粘贴尼普顿链接自助绑定
+INVITE_CODE=""

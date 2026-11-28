@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "neptune-auto-charger",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  // Cloudflare 使用 UTC 时间：
+  // 1) "5,10,15,20,25,30,35 22 * * *" = 北京时间每天 06:05 ~ 06:35，每 5 分钟准点触发（首次 + 最多 6 次重试）
+  // 2) "0,20,40 23 * * *"             = 北京时间每天 07:00、07:20、07:40 补跑兜底（应对充电桩晚通电或端口暂时占用）
+  "triggers": {
+    "crons": [
+      "5,10,15,20,25,30,35 22 * * *",
+      "0,20,40 23 * * *"
+    ]
+  },
+  "vars": {
+    "NEPTUNE_BASE_URL": "https://www.szlzxn.cn",
+    "MAX_CHARGE_TIME": "480",
+    "MIN_DETECT_MINUTES": "15"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "neptune-charger-db",
+      // 部署前运行 `npx wrangler d1 create neptune-charger-db`，把输出的 database_id 填到下面：
+      "database_id": "775417cb-b508-4813-95c0-f21e7716f58e"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "charge.zikmars.top",
+      "custom_domain": true
+    }
+  ]
+}

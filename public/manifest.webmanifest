@@ -1,0 +1,17 @@
+{
+  "name": "尼普顿续充管家",
+  "short_name": "续充管家",
+  "description": "全校充电桩实时单口寻位 · 每天 06:05 自动检测断电并恢复充电",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d12",
+  "theme_color": "#090d12",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

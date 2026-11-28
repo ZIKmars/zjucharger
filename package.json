@@ -1,0 +1,17 @@
+{
+  "name": "zju-neptune-auto-charger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "尼普顿充电桩多用户自动续充管家（Cloudflare Workers + D1）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init:local": "wrangler d1 execute neptune-charger-db --local --file=./schema.sql",
+    "db:init:remote": "wrangler d1 execute neptune-charger-db --remote --file=./schema.sql",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.14.0"
+  }
+}
