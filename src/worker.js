@@ -83,7 +83,7 @@ async function getAuthenticatedUser(request, env) {
   return user || null;
 }
 
-async function handleApi(request, env, ctx) {
+async function handleApi(request, env) {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method.toUpperCase();
@@ -107,6 +107,13 @@ async function handleApi(request, env, ctx) {
   try {
     assertMasterKey(env.MASTER_KEY);
   } catch (err) {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        route: pathname,
+        error: String(err?.message || err),
+      })
+    );
     return jsonResponse({ ok: false, error: err.message }, 500);
   }
 
@@ -184,17 +191,6 @@ async function handleApi(request, env, ctx) {
     return jsonResponse({ ok: false, error: '登录已过期，请重新输入口令进入' }, 401);
   }
 
-  // 早晨访问时若今日尚未跑过调度，后台顺手触发一次巡检（与 Cron 共享同一把租约，绝不重复下单）
-  ctx.waitUntil(
-    runScheduledAutoCharge({
-      db: env.DB,
-      masterKey: env.MASTER_KEY,
-      baseUrl,
-      maxChargeTime,
-      minDetectMinutes,
-    }).catch(() => {})
-  );
-
   // 获取个人控制台全量状态
   if (pathname === '/api/state' && method === 'GET') {
     try {
@@ -206,6 +202,14 @@ async function handleApi(request, env, ctx) {
       });
       return jsonResponse(state);
     } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          route: pathname,
+          uid: userRow?.uid,
+          error: String(err?.message || err),
+        })
+      );
       return jsonResponse({ ok: false, error: err.message }, 502);
     }
   }
@@ -229,6 +233,14 @@ async function handleApi(request, env, ctx) {
       const data = await fetchAllCampusStations({ force });
       return jsonResponse(data);
     } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          route: pathname,
+          uid: userRow?.uid,
+          error: String(err?.message || err),
+        })
+      );
       return jsonResponse({ ok: false, error: err.message }, 502);
     }
   }
@@ -248,6 +260,14 @@ async function handleApi(request, env, ctx) {
       });
       return jsonResponse(data);
     } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          route: pathname,
+          uid: userRow?.uid,
+          error: String(err?.message || err),
+        })
+      );
       return jsonResponse({ ok: false, error: err.message }, 502);
     }
   }
@@ -270,6 +290,14 @@ async function handleApi(request, env, ctx) {
       });
       return jsonResponse(res);
     } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          route: pathname,
+          uid: userRow?.uid,
+          error: String(err?.message || err),
+        })
+      );
       return jsonResponse({ ok: false, result: 'error', message: err.message }, 502);
     }
   }
@@ -298,6 +326,14 @@ async function handleApi(request, env, ctx) {
       });
       return jsonResponse(res);
     } catch (err) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          route: pathname,
+          uid: userRow?.uid,
+          error: String(err?.message || err),
+        })
+      );
       return jsonResponse({ ok: false, result: 'error', message: err.message }, 502);
     }
   }
@@ -365,10 +401,10 @@ async function handleApi(request, env, ctx) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env, _ctx) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
-      return handleApi(request, env, ctx);
+      return handleApi(request, env);
     }
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
@@ -376,15 +412,36 @@ export default {
     return new Response('Static assets binding not configured', { status: 404 });
   },
 
-  async scheduled(_event, env, ctx) {
+  async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      runScheduledAutoCharge({
-        db: env.DB,
-        masterKey: env.MASTER_KEY,
-        baseUrl: env.NEPTUNE_BASE_URL || DEFAULT_BASE_URL,
-        maxChargeTime: Number(env.MAX_CHARGE_TIME) || 480,
-        minDetectMinutes: Number(env.MIN_DETECT_MINUTES) || 15,
-      })
+      (async () => {
+        try {
+          const res = await runScheduledAutoCharge({
+            db: env.DB,
+            masterKey: env.MASTER_KEY,
+            baseUrl: env.NEPTUNE_BASE_URL || DEFAULT_BASE_URL,
+            maxChargeTime: Number(env.MAX_CHARGE_TIME) || 480,
+            minDetectMinutes: Number(env.MIN_DETECT_MINUTES) || 15,
+          });
+          console.log(
+            JSON.stringify({
+              level: 'info',
+              event: 'scheduled_auto_charge',
+              cron: event?.cron || '',
+              ...res,
+            })
+          );
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'scheduled_auto_charge_failed',
+              cron: event?.cron || '',
+              error: String(err?.message || err),
+            })
+          );
+        }
+      })()
     );
   },
 };
