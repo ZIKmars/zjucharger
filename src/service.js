@@ -12,6 +12,7 @@ import {
 import {
   NeptuneClient,
   DEFAULT_BASE_URL,
+  DEFAULT_CONFIRM_ATTEMPTS,
   beijingNow,
   bjParts,
   bjStamp,
@@ -26,10 +27,10 @@ import {
   buildChargeParams,
 } from './neptune.js';
 
-const MAX_CRON_SUBREQUESTS = 36; // 预留安全余量，严格低于 Cloudflare 免费版单次 50 subrequests 上限
-const MAX_DAILY_AUTO_ATTEMPTS = 9; // 06:05~06:35(7次) + 07:00~07:40(补跑) 最多尝试 9 次
+const MAX_CRON_SUBREQUESTS = 34; // 预留安全余量，严格低于 Cloudflare 免费版单次 50 subrequests 上限
+const MAX_DAILY_AUTO_ATTEMPTS = 9; // 06:05~06:55(每5分钟) + 07:00~07:45(兜底补跑) 最多尝试 9 次
 const MIN_RETRY_INTERVAL_MS = 4 * 60 * 1000; // 两次自动重试至少间隔 4 分钟
-const CRON_LEASE_SEC = 55;
+const CRON_LEASE_SEC = 240;
 
 function centsToYuan(cents) {
   return `¥${(Number(cents || 0) / 100).toFixed(2)}`;
@@ -38,6 +39,50 @@ function centsToYuan(cents) {
 function hmBeijing(tsMs) {
   const p = bjParts(beijingNow(Number(tsMs)));
   return `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}`;
+}
+
+/**
+ * 计算断电检测时间窗口 [winStart, winEnd]
+ * - 使用 Number.isFinite 解析时分，避免 00:xx 被 `|| 22` / `|| 4` 篡改
+ * - 起止完全相同时（如 00:00~00:00）回退为默认 22:00~04:00
+ * - 当起点在凌晨且早于终点（如 00:00~04:00）时，起止均取今天日期；否则跨午夜取昨晚~今晨
+ */
+export function computeDetectionWindow(nowMs = Date.now(), windowStart = '22:00', windowEnd = '04:00') {
+  const [shPart, smPart] = String(windowStart || '22:00').split(':');
+  const [ehPart, emPart] = String(windowEnd || '04:00').split(':');
+  const shRaw = shPart !== undefined && shPart.trim() !== '' ? Number(shPart) : NaN;
+  const smRaw = smPart !== undefined && smPart.trim() !== '' ? Number(smPart) : NaN;
+  const ehRaw = ehPart !== undefined && ehPart.trim() !== '' ? Number(ehPart) : NaN;
+  const emRaw = emPart !== undefined && emPart.trim() !== '' ? Number(emPart) : NaN;
+
+  let sh = Number.isFinite(shRaw) ? shRaw : 22;
+  let sm = Number.isFinite(smRaw) ? smRaw : 0;
+  let eh = Number.isFinite(ehRaw) ? ehRaw : 4;
+  let em = Number.isFinite(emRaw) ? emRaw : 0;
+
+  if (sh === eh && sm === em) {
+    sh = 22;
+    sm = 0;
+    eh = 4;
+    em = 0;
+  }
+
+  const todayParts = bjParts(beijingNow(nowMs));
+  const yestParts = bjParts(beijingNow(nowMs - 86400000));
+  const startMin = sh * 60 + sm;
+  const endMin = eh * 60 + em;
+
+  if (startMin < endMin && sh < 12) {
+    return {
+      winStart: bjToTs(todayParts.y, todayParts.m, todayParts.d, sh, sm),
+      winEnd: bjToTs(todayParts.y, todayParts.m, todayParts.d, eh, em),
+    };
+  }
+
+  return {
+    winStart: bjToTs(yestParts.y, yestParts.m, yestParts.d, sh, sm),
+    winEnd: bjToTs(todayParts.y, todayParts.m, todayParts.d, eh, em),
+  };
 }
 
 /**
@@ -370,7 +415,7 @@ export async function executeUserCharge({
   fetchImpl,
   sleepImpl,
   onSubrequest,
-  maxConfirmAttempts = 10,
+  maxConfirmAttempts = DEFAULT_CONFIRM_ATTEMPTS,
 }) {
   const startedAt = Date.now();
   const steps = [];
@@ -395,19 +440,31 @@ export async function executeUserCharge({
     onSubrequest,
   });
 
-  // 1. 查询账户信息与余额
-  pushStep('account', 'info', '正在校验尼普顿账户与余额…');
-  const userInfo = await client.getUserInfo();
-  const realEid = String(userInfo.employeeid || '');
-  if (!realEid || realEid !== String(userRow.employee_id)) {
-    throw new Error('账户归属校验异常（openId 已失效或变更），请重新粘贴尼普顿链接更新');
+  let userInfo = null;
+  let realEid = String(userRow.employee_id || '');
+  let balance = Number(userRow.last_balance) || 0;
+
+  const loadAccount = async () => {
+    if (userInfo) return;
+    pushStep('account', 'info', '正在校验尼普顿账户与余额…');
+    userInfo = await client.getUserInfo();
+    realEid = String(userInfo.employeeid || '');
+    if (!realEid || realEid !== String(userRow.employee_id)) {
+      throw new Error('账户归属校验异常（openId 已失效或变更），请重新粘贴尼普顿链接更新');
+    }
+    balance = Number(userInfo.readyaccountmoney) || 0;
+    pushStep(
+      'account',
+      balance >= 100 ? 'ok' : 'warn',
+      `当前余额 ${centsToYuan(balance)}${balance >= 100 ? '' : '（不足 1 元，无法启动充电）'}`
+    );
+  };
+
+  // auto 定时巡检先查 getChargeLog，无断电记录时仅耗费 1 个 subrequest 即快速返回
+  const useAutoLogFirst = triggerType === 'auto' && !directTarget && !force && !dryRun;
+  if (!useAutoLogFirst) {
+    await loadAccount();
   }
-  const balance = Number(userInfo.readyaccountmoney) || 0;
-  pushStep(
-    'account',
-    balance >= 100 ? 'ok' : 'warn',
-    `当前余额 ${centsToYuan(balance)}${balance >= 100 ? '' : '（不足 1 元，无法启动充电）'}`
-  );
 
   let targetRecord = null;
   let matchReason = '';
@@ -420,14 +477,35 @@ export async function executeUserCharge({
     };
     matchReason = '用户手动点选空闲插座充电';
     pushStep('detect', 'ok', `已锁定目标插座：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口`);
-  } else {
-    // 2. 查询本月（月初前 3 天附加查上月）充电历史
+  } else if (force) {
     const bjNow = beijingNow(nowMs);
-    const terms = [bjTerm(bjNow)];
-    if (bjNow.getUTCDate() <= 3) {
+    const curTerm = bjTerm(bjNow);
+    pushStep('history', 'info', `读取 ${curTerm} 充电记录…`);
+    const logs = [...(await client.getChargeLog(curTerm, realEid))];
+    if (logs.length === 0 && bjNow.getUTCDate() <= 3) {
       const prevMonth = new Date(bjNow.getTime() - bjNow.getUTCDate() * 86400000);
-      terms.push(bjTerm(prevMonth));
+      const prevTerm = bjTerm(prevMonth);
+      pushStep('history', 'info', `当月暂无记录，补充读取 ${prevTerm} 充电记录…`);
+      logs.push(...(await client.getChargeLog(prevTerm, realEid)));
     }
+    pushStep('history', 'ok', `共获取 ${logs.length} 条充电记录`);
+
+    if (!logs.length) {
+      const msg = '暂无历史充电记录，无法确定常用充电桩与端口';
+      pushStep('detect', 'fail', msg);
+      return { ok: false, result: 'no_record', message: msg, steps, balance };
+    }
+    const sorted = [...logs].sort((a, b) => Number(b.enddt || 0) - Number(a.enddt || 0));
+    targetRecord = normalizeRecord(sorted[0]);
+    matchReason = '强制使用最近一次充电的设备与端口';
+    pushStep('detect', 'ok', `定位最近使用端口：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口`);
+  } else {
+    // 按检测窗口实际跨月情况决定是否查上月账单（仅在 winStart 落入上月时才查 2 个月）
+    const { winStart, winEnd } = computeDetectionWindow(nowMs, userRow.window_start, userRow.window_end);
+    const bjNow = beijingNow(nowMs);
+    const curTerm = bjTerm(bjNow);
+    const startTerm = bjTerm(beijingNow(winStart));
+    const terms = startTerm !== curTerm ? [curTerm, startTerm] : [curTerm];
 
     pushStep('history', 'info', `读取 ${terms.join(' / ')} 充电记录…`);
     const logs = [];
@@ -437,83 +515,94 @@ export async function executeUserCharge({
     }
     pushStep('history', 'ok', `共获取 ${logs.length} 条充电记录`);
 
-    if (force) {
-      if (!logs.length) {
-        const msg = '暂无历史充电记录，无法确定常用充电桩与端口';
-        pushStep('detect', 'fail', msg);
-        return { ok: false, result: 'no_record', message: msg, steps, balance };
+    const hit = pickPowerOffRecord(logs, winStart, winEnd, userRow.match_mode || 'smart', {
+      minMinutes: minDetectMinutes,
+      maxMinutes: maxChargeTime,
+    });
+
+    if (!hit.record) {
+      const why = hit.candidates
+        ? `昨晚断电窗口内有 ${hit.candidates} 条记录（均为充满或主动结束），无需续充`
+        : '昨晚断电窗口内没有结束的充电记录，无需续充';
+      pushStep('detect', 'skip', why);
+      if (!dryRun) {
+        await appendRun(db, {
+          uid: userRow.uid,
+          triggerType,
+          result: 'no_record',
+          message: why,
+          durationMs: Date.now() - startedAt,
+        });
       }
-      const sorted = [...logs].sort((a, b) => Number(b.enddt || 0) - Number(a.enddt || 0));
-      targetRecord = normalizeRecord(sorted[0]);
-      matchReason = '强制使用最近一次充电的设备与端口';
-      pushStep('detect', 'ok', `定位最近使用端口：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口`);
-    } else {
-      const todayParts = bjParts(beijingNow(nowMs));
-      const yestParts = bjParts(beijingNow(nowMs - 86400000));
-      const [sh, sm] = String(userRow.window_start || '22:00').split(':').map(Number);
-      const [eh, em] = String(userRow.window_end || '04:00').split(':').map(Number);
-      const winStart = bjToTs(yestParts.y, yestParts.m, yestParts.d, sh || 22, sm || 0);
-      const winEnd = bjToTs(todayParts.y, todayParts.m, todayParts.d, eh || 4, em || 0);
-
-      const hit = pickPowerOffRecord(logs, winStart, winEnd, userRow.match_mode || 'smart', {
-        minMinutes: minDetectMinutes,
-        maxMinutes: maxChargeTime,
-      });
-
-      if (!hit.record) {
-        const why = hit.candidates
-          ? `昨晚断电窗口内有 ${hit.candidates} 条记录（均为充满或主动结束），无需续充`
-          : '昨晚断电窗口内没有结束的充电记录，无需续充';
-        pushStep('detect', 'skip', why);
-        if (!dryRun) {
-          await appendRun(db, {
-            uid: userRow.uid,
-            triggerType,
-            result: 'no_record',
-            message: why,
-            durationMs: Date.now() - startedAt,
-          });
-        }
-        return { ok: true, result: 'no_record', message: why, steps, balance };
-      }
-
-      const raw = hit.record;
-      targetRecord = normalizeRecord(raw);
-      matchReason = hit.reason;
-
-      // 防重复扣费锁：如果同设备同物理口在该断电记录之后已经有 >= 5 分钟的新订单，不再重复下单
-      const recharged = logs.filter(
-        (r) =>
-          String(r.devaddress) === String(raw.devaddress) &&
-          Number.parseInt(String(r.devport), 10) === Number.parseInt(String(raw.devport), 10) &&
-          String(r.begindt || '') > String(raw.begindt || '') &&
-          Number(r.chargetime) >= 5
-      );
-
-      if (recharged.length > 0) {
-        const doneRec = normalizeRecord(recharged[0]);
-        const msg = `${doneRec.beginLabel} 已在该端口续充过（${doneRec.minutes} 分钟），跳过重复下单`;
-        pushStep('detect', 'skip', msg);
-        if (!dryRun) {
-          await appendRun(db, {
-            uid: userRow.uid,
-            triggerType,
-            result: 'already',
-            message: msg,
-            devaddress: targetRecord.devaddress,
-            port: targetRecord.port,
-            durationMs: Date.now() - startedAt,
-          });
-        }
-        return { ok: true, result: 'already', message: msg, steps, balance, record: targetRecord };
-      }
-
-      pushStep(
-        'detect',
-        'ok',
-        `命中昨晚断电记录：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口 · ${matchReason}`
-      );
+      return { ok: true, result: 'no_record', message: why, steps, balance };
     }
+
+    await loadAccount();
+
+    const raw = hit.record;
+    targetRecord = normalizeRecord(raw);
+    matchReason = hit.reason;
+
+    // 防重复扣费锁：如果同设备同物理口在该断电记录之后已经有 >= 5 分钟的新订单，不再重复下单
+    const recharged = logs.filter(
+      (r) =>
+        String(r.devaddress) === String(raw.devaddress) &&
+        Number.parseInt(String(r.devport), 10) === Number.parseInt(String(raw.devport), 10) &&
+        String(r.begindt || '') > String(raw.begindt || '') &&
+        Number(r.chargetime) >= 5
+    );
+
+    if (recharged.length > 0) {
+      const doneRec = normalizeRecord(recharged[0]);
+      const msg = `${doneRec.beginLabel} 已在该端口续充过（${doneRec.minutes} 分钟），跳过重复下单`;
+      pushStep('detect', 'skip', msg);
+      if (!dryRun) {
+        await appendRun(db, {
+          uid: userRow.uid,
+          triggerType,
+          result: 'already',
+          message: msg,
+          devaddress: targetRecord.devaddress,
+          port: targetRecord.port,
+          durationMs: Date.now() - startedAt,
+        });
+      }
+      return { ok: true, result: 'already', message: msg, steps, balance, record: targetRecord };
+    }
+
+    // 检查是否已有正在充电中的在途订单（getChargeLog 仅返回已结束订单）
+    let activeOrder = null;
+    try {
+      activeOrder = await client.getActiveCharge();
+    } catch {
+      // 忽略瞬时查询抖动，不中断后续续充流程
+    }
+    if (activeOrder) {
+      const activeDev = String(activeOrder.devaddress || targetRecord.devaddress);
+      const activePort = String(
+        Number.parseInt(String(activeOrder.devport || targetRecord.port), 10) || targetRecord.port
+      );
+      const msg = `当前已有正在进行的充电订单（设备 ${activeDev} · ${activePort} 号口），跳过重复下单`;
+      pushStep('detect', 'skip', msg);
+      if (!dryRun) {
+        await appendRun(db, {
+          uid: userRow.uid,
+          triggerType,
+          result: 'already',
+          message: msg,
+          devaddress: activeDev,
+          port: activePort,
+          durationMs: Date.now() - startedAt,
+        });
+      }
+      return { ok: true, result: 'already', message: msg, steps, balance, record: targetRecord };
+    }
+
+    pushStep(
+      'detect',
+      'ok',
+      `命中昨晚断电记录：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口 · ${matchReason}`
+    );
   }
 
   // 更新最新余额快照
@@ -608,8 +697,13 @@ export async function executeUserCharge({
   });
 
   if (dryRun) {
+    const paramDesc = `money=${previewParams.money}${previewParams.yuan7 ? `, yuan7=${previewParams.yuan7}` : ''}`;
     const modeLabel =
-      amountMode === '100' ? '1.00 元试充' : amountMode === '200' ? '2.00 元' : `按余额充满（档位码 money=${previewParams.money}）`;
+      amountMode === '100'
+        ? `1.00 元试充（${paramDesc}）`
+        : amountMode === '200'
+          ? `2.00 元（${paramDesc}）`
+          : `按余额充满（档位码 ${paramDesc}）`;
     const msg = `检测就绪：${deviceSummary.name} ${targetRecord.port} 号口空闲，可按「${modeLabel}」恢复充电`;
     pushStep('preview', 'ok', msg);
     return {
@@ -626,6 +720,7 @@ export async function executeUserCharge({
         port: targetRecord.port,
         amountMode,
         moneyParam: previewParams.money,
+        yuan7Param: previewParams.yuan7,
         beforemoneyCents: balance,
       },
     };
@@ -670,6 +765,62 @@ export async function executeUserCharge({
       record: targetRecord,
       device: deviceSummary,
     };
+  }
+
+  if (chargeRes.code === 'balance_low') {
+    const msg = chargeRes.msg || '账户余额不足（未达该设备预扣门槛），请先在微信充值';
+    pushStep('charge', 'fail', msg);
+    await appendRun(db, {
+      uid: userRow.uid,
+      triggerType,
+      result: 'balance_low',
+      message: msg,
+      devaddress: targetRecord.devaddress,
+      port: targetRecord.port,
+      durationMs: Date.now() - startedAt,
+    });
+    return {
+      ok: false,
+      result: 'balance_low',
+      message: msg,
+      steps,
+      balance,
+      record: targetRecord,
+      device: deviceSummary,
+    };
+  }
+
+  // 主控器超时兜底：若 4G 回执晚到但硬件其实已通电启动，复查一次 /wxn/isChargeing
+  if (String(chargeRes.msg || '').includes('设备无响应')) {
+    try {
+      await client.sleepImpl(2000);
+      const active = await client.getActiveCharge();
+      if (active && String(active.devaddress || '') === String(targetRecord.devaddress)) {
+        const msg = `已恢复充电：${deviceSummary.name} · ${targetRecord.port} 号口（硬件延迟回执确认在充）`;
+        pushStep('charge', 'ok', msg);
+        await appendRun(db, {
+          uid: userRow.uid,
+          triggerType,
+          result: 'success',
+          message: msg,
+          devaddress: targetRecord.devaddress,
+          port: targetRecord.port,
+          amountCents: orderCents,
+          durationMs: Date.now() - startedAt,
+        });
+        return {
+          ok: true,
+          result: 'success',
+          message: msg,
+          steps,
+          balance,
+          record: targetRecord,
+          device: deviceSummary,
+        };
+      }
+    } catch {
+      // 忽略兜底查询异常，继续记录常规错误
+    }
   }
 
   const errMsg = `启动充电未成功：${chargeRes.msg || '主控器未响应'}`;
@@ -779,7 +930,7 @@ export async function buildUserDashboardState({ db, userRow, masterKey, baseUrl 
       succeededToday: userRow.last_success_day === todayStr,
       lastResult: isTodayPlan ? userRow.last_result : '',
       lastMessage: isTodayPlan ? userRow.last_message : '',
-      cronScheduleDesc: '每天 06:05～06:35（每 5 分钟）+ 07:00～07:40 兜底补跑',
+      cronScheduleDesc: '每天 06:05～06:55（每 5 分钟）+ 07:00～07:45 兜底补跑',
     },
     device,
     myPort: targetPort ? Number.parseInt(targetPort, 10) : null,
@@ -800,14 +951,15 @@ export async function buildUserDashboardState({ db, userRow, masterKey, baseUrl 
 /**
  * D1 分布式租约：避免多个 Cron / 请求并发重复执行批量调度
  */
-async function withCronLease(db, nowSec, fn) {
-  const leaseUntil = String(nowSec + CRON_LEASE_SEC);
+export async function withCronLease(db, nowSec, fn) {
+  const nowVal = Number(nowSec);
+  const leaseVal = (nowVal + CRON_LEASE_SEC).toFixed(3);
   const got = await db
     .prepare(
       `INSERT INTO meta (k, v) VALUES ('cron_lease', ?1)
        ON CONFLICT(k) DO UPDATE SET v = ?1 WHERE CAST(meta.v AS REAL) < ?2`
     )
-    .bind(leaseUntil, nowSec)
+    .bind(leaseVal, nowVal)
     .run();
 
   if (!got.meta?.changes) {
@@ -816,8 +968,12 @@ async function withCronLease(db, nowSec, fn) {
   try {
     return await fn();
   } finally {
-    // 执行完毕后提前释放租约
-    await db.prepare("UPDATE meta SET v = '0' WHERE k = 'cron_lease'").run().catch(() => {});
+    // 仅在租约仍归当前持有者时释放，避免误清后来者的有效租约
+    await db
+      .prepare("UPDATE meta SET v = '0' WHERE k = 'cron_lease' AND v = ?1")
+      .bind(leaseVal)
+      .run()
+      .catch(() => {});
   }
 }
 
@@ -836,6 +992,9 @@ export async function runScheduledAutoCharge({
   fetchImpl,
   sleepImpl,
 }) {
+  const startedWall = Date.now();
+  const curNow = () => nowMs + (Date.now() - startedWall);
+
   const bj = bjParts(beijingNow(nowMs));
   const minuteOfDay = bj.hh * 60 + bj.mm;
   // 仅在北京时间 05:55 ~ 12:00 窗口内执行早晨自动续充
@@ -843,7 +1002,7 @@ export async function runScheduledAutoCharge({
     return { skipped: true, reason: 'outside_morning_window' };
   }
 
-  return withCronLease(db, nowMs / 1000, async () => {
+  return withCronLease(db, curNow() / 1000, async () => {
     const todayStr = bjDayStr(nowMs);
     const { results: enabledUsers } = await db
       .prepare('SELECT * FROM users WHERE auto_enabled = 1 ORDER BY last_attempt_at ASC')
@@ -857,6 +1016,8 @@ export async function runScheduledAutoCharge({
       if (subrequests >= MAX_CRON_SUBREQUESTS) {
         break; // 剩余用户交给下一个 5 分钟 Cron tick 继续处理
       }
+
+      const attemptNow = curNow();
 
       // 1) 当天已经自动续充成功过 -> 绝对不再下单
       if (u.last_success_day === todayStr) continue;
@@ -878,20 +1039,30 @@ export async function runScheduledAutoCharge({
       // 3) 检查用户设定的计划起始时间（默认 06:05）
       const [uh, um] = String(u.auto_time || '06:05').split(':').map(Number);
       const userStartMin = (Number.isFinite(uh) ? uh : 6) * 60 + (Number.isFinite(um) ? um : 5);
-      if (minuteOfDay < userStartMin - 1) continue;
+      const curBj = bjParts(beijingNow(attemptNow));
+      const curMinuteOfDay = curBj.hh * 60 + curBj.mm;
+      if (curMinuteOfDay < userStartMin - 1) continue;
 
       // 4) 同一天重试间隔控制
-      if (isSameDay && attempts > 0 && nowMs - Number(u.last_attempt_at || 0) < MIN_RETRY_INTERVAL_MS) {
+      if (isSameDay && attempts > 0 && attemptNow - Number(u.last_attempt_at || 0) < MIN_RETRY_INTERVAL_MS) {
         continue;
       }
 
       const nextAttempts = attempts + 1;
-      await db
+      const claim = await db
         .prepare(
-          'UPDATE users SET sched_day = ?, sched_state = ?, sched_attempts = ?, last_attempt_at = ? WHERE uid = ?'
+          `UPDATE users SET sched_day = ?1, sched_state = 'running', sched_attempts = ?2, last_attempt_at = ?3
+           WHERE uid = ?4
+             AND last_success_day != ?1
+             AND NOT (sched_day = ?1 AND sched_state IN ('done', 'exhausted'))
+             AND (sched_day != ?1 OR ?3 - last_attempt_at >= ?5)`
         )
-        .bind(todayStr, 'running', nextAttempts, nowMs, u.uid)
+        .bind(todayStr, nextAttempts, attemptNow, u.uid, MIN_RETRY_INTERVAL_MS)
         .run();
+
+      if (!claim.meta?.changes) {
+        continue;
+      }
 
       processed += 1;
 
@@ -906,13 +1077,13 @@ export async function runScheduledAutoCharge({
           triggerType: 'auto',
           dryRun: false,
           force: false,
-          nowMs,
+          nowMs: attemptNow,
           fetchImpl,
           sleepImpl,
           onSubrequest: () => {
             subrequests += 1;
           },
-          maxConfirmAttempts: 7, // 最多 7 * 6s = 42s，兼顾硬件响应与多用户批处理
+          maxConfirmAttempts: Math.min(10, Math.max(3, 45 - subrequests)),
         });
 
         let finalState = 'pending';
@@ -934,7 +1105,7 @@ export async function runScheduledAutoCharge({
                last_result = ?, last_message = ?, updated_at = ?
              WHERE uid = ?`
           )
-          .bind(todayStr, finalState, successDay, res.result, res.message, Date.now(), u.uid)
+          .bind(todayStr, finalState, successDay, res.result, res.message, curNow(), u.uid)
           .run();
 
         summary.push({ uid: u.uid, result: res.result });
@@ -952,7 +1123,7 @@ export async function runScheduledAutoCharge({
           .prepare(
             'UPDATE users SET sched_day = ?, sched_state = ?, last_result = ?, last_message = ?, updated_at = ? WHERE uid = ?'
           )
-          .bind(todayStr, finalState, 'error', errMsg, Date.now(), u.uid)
+          .bind(todayStr, finalState, 'error', errMsg, curNow(), u.uid)
           .run();
 
         summary.push({ uid: u.uid, result: 'error', error: errMsg });
@@ -964,7 +1135,7 @@ export async function runScheduledAutoCharge({
         `INSERT INTO meta (k, v) VALUES ('last_cron_at', ?1)
          ON CONFLICT(k) DO UPDATE SET v = ?1`
       )
-      .bind(String(nowMs))
+      .bind(String(curNow()))
       .run();
 
     return { skipped: false, today: todayStr, processed, subrequests, summary };

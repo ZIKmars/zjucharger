@@ -14,7 +14,7 @@ export const TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // 北京时间 UTC+8
 export const DEFAULT_BASE_URL = 'https://www.szlzxn.cn';
 export const DEFAULT_CHARGE_OPTION_ALL = 7; // 尼普顿余额支付下“按余额充满（最长8小时）”选项码
 export const CONFIRM_INTERVAL_MS = 6000;
-export const DEFAULT_CONFIRM_ATTEMPTS = 10;
+export const DEFAULT_CONFIRM_ATTEMPTS = 12;
 
 export const END_TYPES = {
   0: { key: 'abnormal', label: '异常结束' },
@@ -157,9 +157,10 @@ export function parseDevicePorts(portstatur) {
 }
 
 /**
- * 构造 beginCharge 参数（对齐 Lucent-Snow PR#2 抓包验证结果）
- * - amountMode='all'（默认）：money=7（按余额充满），beforemoney=账户余额（分）
- * - amountMode='200' / '100'：money=指定分值，beforemoney=账户余额（分）
+ * 构造 beginCharge 参数（对齐尼普顿官方 H5 pkg1-pages-numberCharging-payment 逻辑）
+ * - measure=1（电量计量模式，浙大 devtypeid=40 默认）：money=7，yuan7=0(充满)/1(1元)/2(2元)
+ * - measure=2（mergeMeterage）：money=5(充满)/1(1元)/2(2元)，yuan7=59
+ * - measure=0（非计量 dollarCharge）：money=7(充满)/1(1元)/2(2元)，yuan7=0
  * - port 保持原始 1-based 物理端口号（如 "1".."12"），不做减 1
  */
 export function buildChargeParams({
@@ -171,13 +172,48 @@ export function buildChargeParams({
   openId,
   amountMode = 'all',
 }) {
+  const devInfo = deviceInfo || {};
   const portNum = Number.parseInt(String(port), 10);
   const normalizedPort = Number.isInteger(portNum) && portNum > 0 ? String(portNum) : String(port);
 
+  const rawMeasure = devInfo.measure;
+  const parsedMeasure =
+    rawMeasure === undefined || rawMeasure === null || rawMeasure === ''
+      ? 1
+      : Number(rawMeasure);
+  const measure = Number.isFinite(parsedMeasure) ? parsedMeasure : 1;
+
   let money = DEFAULT_CHARGE_OPTION_ALL;
-  if (amountMode === '100') money = 100;
-  else if (amountMode === '200') money = 200;
-  else if (typeof amountMode === 'number' && amountMode > 0) money = amountMode;
+  let yuan7 = 0;
+
+  if (measure === 2) {
+    yuan7 = 59;
+    if (amountMode === '100') money = 1;
+    else if (amountMode === '200') money = 2;
+    else if (typeof amountMode === 'number' && amountMode > 0) {
+      money = amountMode >= 100 ? Math.round(amountMode / 100) : amountMode;
+    } else {
+      money = 5;
+    }
+  } else if (measure === 0) {
+    yuan7 = 0;
+    if (amountMode === '100') money = 1;
+    else if (amountMode === '200') money = 2;
+    else if (typeof amountMode === 'number' && amountMode > 0) {
+      money = amountMode >= 100 ? Math.round(amountMode / 100) : amountMode;
+    } else {
+      money = DEFAULT_CHARGE_OPTION_ALL;
+    }
+  } else {
+    money = DEFAULT_CHARGE_OPTION_ALL;
+    if (amountMode === '100') yuan7 = 1;
+    else if (amountMode === '200') yuan7 = 2;
+    else if (typeof amountMode === 'number' && amountMode > 0) {
+      yuan7 = amountMode >= 100 ? Math.round(amountMode / 100) : amountMode;
+    } else {
+      yuan7 = 0;
+    }
+  }
 
   return {
     devaddress: String(devaddress),
@@ -186,17 +222,17 @@ export function buildChargeParams({
     areaId: Number(areaId) || 6,
     openId: String(openId),
     beforemoney: Number(beforemoney),
-    devtypeid: deviceInfo.devtypeid ?? 40,
+    devtypeid: devInfo.devtypeid ?? 40,
     fullStop: 0,
     payType: 1,
     safeOpen: 0,
-    safeCharge: deviceInfo.safeCharge ?? 9,
+    safeCharge: devInfo.safeCharge ?? 9,
     edtType: 0,
-    efee: deviceInfo.efee ?? 110,
-    eCharge: deviceInfo.eCharge ?? 55,
-    serviceCharge: deviceInfo.serviceCharge ?? 55,
+    efee: devInfo.efee ?? 110,
+    eCharge: devInfo.eCharge ?? 55,
+    serviceCharge: devInfo.serviceCharge ?? 55,
     userId: 0,
-    yuan7: 0,
+    yuan7,
   };
 }
 
@@ -320,6 +356,17 @@ export class NeptuneClient {
     return r.obj;
   }
 
+  async getActiveCharge() {
+    const r = await this.post('/wxn/isChargeing', {
+      areaId: this.areaId,
+      openId: this.openId,
+    });
+    if (!r || !r.obj) return null;
+    if (Array.isArray(r.obj)) return r.obj[0] || null;
+    if (typeof r.obj === 'object') return r.obj;
+    return null;
+  }
+
   /**
    * 启动充电（两步法 + 同一 msgflag 轮询等待硬件响应）
    */
@@ -333,6 +380,7 @@ export class NeptuneClient {
     confirmIntervalMs = CONFIRM_INTERVAL_MS,
     onConfirmAttempt = null,
   }) {
+    const lowBalanceMsg = '账户余额不足（未达该设备预扣门槛），请先在微信充值';
     const params = buildChargeParams({
       devaddress,
       port,
@@ -345,6 +393,15 @@ export class NeptuneClient {
 
     const step1 = await this.post('/wxn/beginCharge', params);
     if (!step1.success) {
+      if (String(step1.msg || '').trim() === '02') {
+        return {
+          success: false,
+          code: 'balance_low',
+          msg: lowBalanceMsg,
+          stage: 1,
+          attempts: 0,
+        };
+      }
       return { success: false, msg: step1.msg || '充电预下单失败', stage: 1, attempts: 0 };
     }
 
@@ -355,13 +412,28 @@ export class NeptuneClient {
 
     const confirmParams = { ...params, msgflag };
     let lastRes = { success: false, msg: '设备未响应' };
+    let attempts = 0;
 
     for (let attempt = 1; attempt <= maxConfirmAttempts; attempt++) {
+      attempts = attempt;
       await this.sleepImpl(confirmIntervalMs);
       lastRes = await this.post('/wxn/beginCharge', confirmParams);
       if (onConfirmAttempt) onConfirmAttempt(attempt, lastRes);
       if (lastRes.success) {
         return { ...lastRes, stage: 2, attempts: attempt };
+      }
+      const rawMsg = String(lastRes.msg || '').trim();
+      if (rawMsg === '02') {
+        return {
+          success: false,
+          code: 'balance_low',
+          msg: lowBalanceMsg,
+          stage: 2,
+          attempts: attempt,
+        };
+      }
+      if (!rawMsg.includes('设备无响应')) {
+        break;
       }
     }
 
@@ -369,7 +441,7 @@ export class NeptuneClient {
       success: false,
       msg: lastRes.msg || '等待充电桩硬件响应超时',
       stage: 2,
-      attempts: maxConfirmAttempts,
+      attempts,
     };
   }
 }
