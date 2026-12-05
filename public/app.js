@@ -129,6 +129,18 @@
     if (account.balance < 100) {
       warnings.push('账户余额不足 ¥1.00，06:05 自动续充将无法下单，请先在微信充值。');
     }
+    if (settings.autoEnabled && !scheduler.succeededToday && scheduler.state === 'exhausted') {
+      warnings.push(`今日自动续充已重试 ${scheduler.attempts} 次仍未成功：${scheduler.lastMessage || '请检查插座状态或手动续充'}`);
+    }
+    if (
+      settings.autoEnabled &&
+      !scheduler.succeededToday &&
+      scheduler.state === 'done' &&
+      scheduler.lastResult === 'balance_low' &&
+      account.balance >= 100
+    ) {
+      warnings.push(`今日自动续充未启动：${scheduler.lastMessage || '账户余额不足，请先在微信充值'}`);
+    }
     const alertEl = $('alert-banner');
     if (warnings.length) {
       alertEl.textContent = warnings.join(' ');
@@ -149,7 +161,19 @@
       $('hud-status').textContent = '今日已自动续充';
       $('sched-headline').textContent = '今日已自动恢复充电';
       $('sched-sub').textContent = scheduler.lastMessage || '防重锁生效，今日不再重复扣费';
+    } else if (scheduler.state === 'exhausted') {
+      $('hud-status').textContent = '今日自动未成功';
+      $('hud-dot').classList.add('warn');
+      $('sched-headline').textContent = `今日自动重试未成功（已试 ${scheduler.attempts}/${scheduler.maxAttempts} 次）`;
+      $('sched-sub').textContent = scheduler.lastMessage || '请检查充电器与插座状态，或点击下方手动续充';
+    } else if (scheduler.state === 'running') {
+      $('hud-status').textContent = `自动巡检中 ${scheduler.attempts}/${scheduler.maxAttempts}`;
+      $('sched-headline').textContent = `正在执行今日第 ${scheduler.attempts}/${scheduler.maxAttempts} 次自动续充`;
+      $('sched-sub').textContent = scheduler.lastMessage || '正在呼叫充电桩主控器并等待硬件响应…';
     } else if (scheduler.state === 'done' && scheduler.lastResult) {
+      if (scheduler.lastResult === 'balance_low' || scheduler.lastResult === 'error') {
+        $('hud-dot').classList.add('warn');
+      }
       $('hud-status').textContent = `06:05 值守 · ${RESULT_META[scheduler.lastResult]?.label || '已巡检'}`;
       $('sched-headline').textContent = `今日巡检完成（${RESULT_META[scheduler.lastResult]?.label || scheduler.lastResult}）`;
       $('sched-sub').textContent = scheduler.lastMessage || '明早 06:05 继续准点值守';
