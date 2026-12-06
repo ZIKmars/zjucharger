@@ -226,7 +226,7 @@
     // 上次使用的充电桩快捷查看按钮 & 桩号直查栏常用桩铭牌
     if (device && device.address) {
       const portPart = myPort ? `${myPort}口` : `${device.portSize}口`;
-      $('my-last-summary').textContent = `${device.name} · #${device.address} · ${portPart}（空 ${device.free}/${device.portSize}）`;
+      $('my-last-summary').innerHTML = `<span class="last-port-name">${escapeHtml(device.name)}</span><span class="mono-badge">#${escapeHtml(device.address)} · ${escapeHtml(portPart)}</span><span class="last-port-free">空 ${Number(device.free) || 0}/${Number(device.portSize) || 0}</span>`;
       $('btn-jump-my-station').hidden = false;
       $('btn-quick-dev').textContent = `常用桩 #${device.address} · ${portPart}${device.name ? ` · ${device.name}` : ''}`;
       $('quick-dev-row').hidden = false;
