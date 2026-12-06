@@ -718,7 +718,7 @@ test('when /api/charge returns canReserve=true with target, #btn-fallback-reserv
   assert.ok($('verdict').classList.contains('ok'));
   assert.equal(
     $('verdict').textContent,
-    '已锁定 紫金港玉湖 · 3 号口！06:05 恢复供电后将自动为你启动充电（仅生效一次）'
+    '已锁定 紫金港玉湖 · 3 号口，06:05 恢复供电后将自动为你启动充电（仅生效一次）'
   );
   assert.equal($('reserve-panel').hidden, false, 'refreshAll should surface active reservation panel');
   assert.equal($('hud-status').textContent, '已预约 06:05 · #3口');
@@ -796,11 +796,63 @@ test('QR link extraction, #station-search Enter lookup, and offline socket selec
     deviceName: '紫金港丹青北棚',
   });
   assert.equal($('view-charge').hidden, false, 'should switch to #view-charge after reserving');
-  assert.equal($('verdict').textContent, '已锁定 紫金港丹青北棚 · 6 号口！06:05 恢复供电后将自动为你启动充电（仅生效一次）');
+  assert.equal($('verdict').textContent, '已锁定 紫金港丹青北棚 · 6 号口，06:05 恢复供电后将自动为你启动充电（仅生效一次）');
 
   // 3. Pure 8-digit number in #station-search + Enter triggers direct lookup
   $('station-search').value = '50559158';
   await $('station-search').dispatch('keydown', { key: 'Enter' });
   await flushAsyncTurns();
   assert.ok(apiCalls.some((c) => c.path === '/api/station/ports?devids=50559158'));
+});
+
+test('Unslop redline invariants: zero ambient blobs, gradients, exclamation marks, or synthetic font weights', async () => {
+  const indexHtml = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const styleCss = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const iconSvg = fs.readFileSync(new URL('../public/icon.svg', import.meta.url), 'utf8');
+
+  assert.match(indexHtml, /<html lang="zh-Hans">/);
+  assert.match(indexHtml, /Noto\+Sans\+SC:wght@400;500;700/);
+  assert.match(indexHtml, /JetBrains\+Mono:wght@400;500/);
+  assert.equal(indexHtml.includes('gate-ambient'), false, 'index.html must not contain .gate-ambient');
+  assert.equal(indexHtml.includes('telemetry-glow'), false, 'index.html must not contain .telemetry-glow');
+  assert.equal(/\bclass="[^"]*\beyebrow\b/.test(indexHtml), false, 'index.html must not contain .eyebrow class');
+  assert.equal(styleCss.includes('.eyebrow'), false, 'style.css must not contain .eyebrow selector');
+  assert.equal(indexHtml.includes('！'), false, 'index.html must not contain full-width exclamation marks');
+  assert.equal(APP_JS_SOURCE.includes('！'), false, 'app.js must not contain full-width exclamation marks');
+
+  assert.equal(styleCss.includes('gate-ambient'), false, 'style.css must not contain .gate-ambient');
+  assert.equal(styleCss.includes('telemetry-glow'), false, 'style.css must not contain .telemetry-glow');
+  assert.equal(/linear-gradient|radial-gradient/i.test(styleCss), false, 'style.css must not contain gradients');
+  assert.equal(/transition\s*:\s*all\b/i.test(styleCss), false, 'style.css must not use transition: all');
+  assert.equal(styleCss.includes('999px'), false, 'style.css must not overuse 999px pill radii');
+  assert.match(styleCss, /line-break:\s*strict/);
+  assert.match(styleCss, /text-wrap:\s*balance/);
+
+  const weights = [...styleCss.matchAll(/font-weight:\s*(\d+)/g)].map((m) => m[1]);
+  assert.ok(weights.length > 0);
+  for (const w of weights) {
+    assert.ok(['400', '500', '700'].includes(w), `unexpected synthetic font-weight: ${w}`);
+  }
+
+  assert.equal(/linearGradient/i.test(iconSvg), false, 'icon.svg must be flat without gradients');
+
+  const { $ } = await bootAppInVm({
+    account: { balance: 50 },
+    settings: { autoEnabled: false },
+    records: [
+      {
+        devaddress: '50959128',
+        port: '4',
+        endType: 39,
+        endTypeLabel: '断电中断',
+        cost: 0.65,
+        beginLabel: '12-05 23:10',
+        minutes: 170,
+        kwh: 1.2,
+      },
+    ],
+  });
+  assert.equal($('user-name-label').textContent, '测试同学 · 账户余额');
+  assert.equal($('alert-banner').textContent.includes('。'), false, 'short single-sentence warnings omit trailing period');
+  assert.ok($('bills-list').innerHTML.includes('#50959128 · 4口'));
 });

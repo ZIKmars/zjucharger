@@ -133,8 +133,8 @@
     const balStr = (account.balance / 100).toFixed(2);
     $('hud-balance').textContent = `¥${balStr}`;
     $('balance-val').textContent = balStr;
-    $('user-name-label').textContent = `${account.name} · NEPTUNE WALLET`;
-    $('user-badge').textContent = `${account.areaId}-${account.employeeId}`;
+    $('user-name-label').textContent = `${account.name} · 账户余额`;
+    $('user-badge').textContent = `#${account.areaId}-${account.employeeId}`;
 
     $('stat-count').textContent = String(month.count);
     $('stat-kwh').textContent = month.kwh.toFixed(1);
@@ -143,10 +143,10 @@
     // 顶部 HUD 状态与告警条
     const warnings = [];
     if (!settings.autoEnabled) {
-      warnings.push('自动续充当前已关闭，早上 06:05 不会自动恢复充电。');
+      warnings.push('自动续充当前已关闭，早上 06:05 不会自动恢复充电');
     }
     if (account.balance < 100) {
-      warnings.push('账户余额不足 ¥1.00，06:05 自动续充将无法下单，请先在微信充值。');
+      warnings.push('账户余额不足 ¥1.00，06:05 自动续充将无法下单，请先在微信充值');
     }
     if (settings.autoEnabled && !scheduler.succeededToday && scheduler.state === 'exhausted') {
       warnings.push(`今日自动续充已重试 ${scheduler.attempts} 次仍未成功：${scheduler.lastMessage || '请检查插座状态或手动续充'}`);
@@ -223,11 +223,12 @@
       $('reserve-panel').hidden = true;
     }
 
-    // 上次使用的充电桩快捷透视按钮 & 桩号直查栏常用桩快捷胶囊
+    // 上次使用的充电桩快捷查看按钮 & 桩号直查栏常用桩铭牌
     if (device && device.address) {
-      $('my-last-summary').textContent = `${device.name} · ${myPort ? myPort + ' 号物理口' : '点击查看插座'}（空闲 ${device.free}/${device.portSize}）`;
+      const portPart = myPort ? `${myPort}口` : `${device.portSize}口`;
+      $('my-last-summary').textContent = `${device.name} · #${device.address} · ${portPart}（空 ${device.free}/${device.portSize}）`;
       $('btn-jump-my-station').hidden = false;
-      $('btn-quick-dev').textContent = `常用桩 #${device.address}${device.name ? ` · ${device.name}` : ''}`;
+      $('btn-quick-dev').textContent = `常用桩 #${device.address} · ${portPart}${device.name ? ` · ${device.name}` : ''}`;
       $('quick-dev-row').hidden = false;
     } else {
       $('btn-jump-my-station').hidden = true;
@@ -277,7 +278,7 @@
           const isOff = r.endType === 39;
           return `<div class="item-row">
             <div class="item-top">
-              <span>设备 ${escapeHtml(r.devaddress)} · ${escapeHtml(r.port)} 号口</span>
+              <span class="mono-badge">#${escapeHtml(r.devaddress)} · ${escapeHtml(r.port)}口</span>
               <span class="status-pill ${isOff ? 'warn' : ''}">${escapeHtml(r.endTypeLabel)} · ¥${r.cost.toFixed(2)}</span>
             </div>
             <div class="item-sub">
@@ -330,10 +331,10 @@
 
   function getMapFitPadding() {
     if (window.innerWidth >= 880) {
-      return [90, 60, 60, 456]; // top, right, bottom, left (避开左侧 416px 悬浮玻璃舱)
+      return [80, 48, 48, 440]; // top, right, bottom, left (避开左侧 400px 侧栏面板)
     }
     const isPeek = $('dock').classList.contains('is-peek');
-    return [120, 32, isPeek ? 130 : Math.round(window.innerHeight * 0.56), 32];
+    return [112, 32, isPeek ? 128 : Math.round(window.innerHeight * 0.64), 32];
   }
 
   async function renderAmapMarkers(list, { fit = true } = {}) {
@@ -463,7 +464,13 @@
               <strong>${escapeHtml(s.short || s.name)}</strong>
               <div class="st-badges">
                 ${mine ? '<span class="micro-tag mine">上次充电</span>' : ''}
-                ${canInspectSockets ? `<span class="micro-tag">尼普顿 · ${s.devids.length} 台主控器</span>` : `<span>${escapeHtml(s.provider || '充电点')}</span>`}
+                ${
+                  canInspectSockets
+                    ? s.devids.length === 1
+                      ? `<span class="mono-badge">#${escapeHtml(s.devids[0])} · ${s.total || 12}口</span>`
+                      : `<span class="micro-tag">尼普顿 · ${s.devids.length} 台主控器</span>`
+                    : `<span>${escapeHtml(s.provider || '充电点')}</span>`
+                }
               </div>
             </div>
             <div class="st-count ${cls}">
@@ -524,7 +531,8 @@
     $('stations-overview').hidden = true;
     $('station-inspector').hidden = false;
 
-    $('insp-campus').textContent = `${station.campus} · ${station.provider || '充电站'}`;
+    const providerLabel = station.provider === 'neptune' ? '尼普顿' : station.provider || '充电站';
+    $('insp-campus').textContent = `${station.campus} · ${providerLabel}`;
     $('insp-name').textContent = station.name;
     $('insp-free').textContent = station.live ? String(station.free) : '—';
     $('insp-total').textContent = station.live ? `/ ${station.total} 空闲` : '静态点位';
@@ -561,12 +569,12 @@
     const targetDev = options.highlightDev || highlightedDev || '';
 
     if (station.provider !== 'neptune' || !station.devids || !station.devids.length) {
-      stack.innerHTML = `<div class="empty-state">该站点服务商为「${escapeHtml(station.provider || '其他')}」，暂不支持单口在线下单，可点击右上角「高德导航」前往现场扫码。</div>`;
+      stack.innerHTML = `<div class="empty-state">该站点服务商为“${escapeHtml(station.provider || '其他')}”，暂不支持在线选口，可点击右上角“高德导航”前往现场扫码</div>`;
       return;
     }
 
     reloadBtn.disabled = true;
-    stack.innerHTML = `<div class="empty-state">正在并行扫描 ${station.devids.length} 台尼普顿主控器的全部插座…</div>`;
+    stack.innerHTML = `<div class="empty-state">正在读取 ${station.devids.length} 台主控器的插座状态…</div>`;
 
     try {
       const { data } = await api(`/api/station/ports?devids=${encodeURIComponent(station.devids.join(','))}`);
@@ -577,7 +585,7 @@
         $('insp-name').textContent = data.controllers[0].name;
       }
 
-      // 用尼普顿实时直连汇总更新顶部空闲数字（比第三方缓存更准！）
+      // 用尼普顿实时直连汇总更新顶部空闲数字
       if (data.totals && data.totals.total > 0) {
         $('insp-free').textContent = String(data.totals.free);
         $('insp-total').textContent = `/ ${data.totals.total} 空闲`;
@@ -596,7 +604,10 @@
           if (!c.ok) {
             return `<div class="ctrl-card ${isHighlighted ? 'is-highlighted' : ''}">
               <div class="ctrl-head">
-                <strong>主控器 #${idx + 1} <code>${escapeHtml(c.address)}</code></strong>
+                <div class="ctrl-title-line">
+                  <strong>主控器 ${idx + 1}</strong>
+                  <span class="mono-badge">#${escapeHtml(c.address)}</span>
+                </div>
                 <span class="ctrl-free-pill none">离线</span>
               </div>
             </div>`;
@@ -630,9 +641,9 @@
           return `<div class="ctrl-card ${isHighlighted ? 'is-highlighted' : ''}">
             <div class="ctrl-head">
               <div class="ctrl-title-group">
-                <div>
-                  <strong>${escapeHtml(c.name || `主控器 #${idx + 1}`)}</strong>
-                  <code>#${escapeHtml(c.address)}</code>
+                <div class="ctrl-title-line">
+                  <strong>${escapeHtml(c.name || `主控器 ${idx + 1}`)}</strong>
+                  <span class="mono-badge">#${escapeHtml(c.address)} · ${c.portSize}口</span>
                 </div>
                 ${nightTag}
               </div>
@@ -654,10 +665,10 @@
             isOffline: tile.dataset.offline === '1',
           };
           $('sel-socket-eyebrow').textContent = selectedSocket.isOffline
-            ? '已锁定离线插座（夜间可强开或预约 06:05）'
-            : '已锁定空闲物理插座';
+            ? '已选离线插座（夜间可强开或预约 06:05）'
+            : '已选空闲插座';
           $('sel-socket-title').textContent = `${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${String(selectedSocket.port).padStart(2, '0')} 号口`;
-          $('copy-dev-label').textContent = '复制设备号';
+          $('copy-dev-label').textContent = '复制编号';
           $('socket-action-box').hidden = false;
         });
       });
@@ -749,7 +760,7 @@
       const resolvedPort = target.port || data.reservation?.port;
       const verdict = $('verdict');
       verdict.className = 'verdict ok';
-      verdict.textContent = `已锁定 ${resolvedName} · ${resolvedPort} 号口！06:05 恢复供电后将自动为你启动充电（仅生效一次）`;
+      verdict.textContent = `已锁定 ${resolvedName} · ${resolvedPort} 号口，06:05 恢复供电后将自动为你启动充电（仅生效一次）`;
       verdict.hidden = false;
 
       await refreshAll();
@@ -1018,7 +1029,7 @@
       try {
         await navigator.clipboard.writeText(selectedSocket.devaddress);
         $('copy-dev-label').textContent = '已复制';
-        setTimeout(() => ($('copy-dev-label').textContent = '复制设备号'), 1400);
+        setTimeout(() => ($('copy-dev-label').textContent = '复制编号'), 1400);
       } catch {
         $('copy-dev-label').textContent = selectedSocket.devaddress;
       }
@@ -1026,20 +1037,20 @@
     $('btn-direct-charge').addEventListener('click', () => {
       if (!selectedSocket) return;
       const amt = document.querySelector('#direct-amount-seg .seg-item.is-active')?.dataset.amt || 'all';
-      const amtLabel = amt === '100' ? '1 元试充' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
+      const amtLabel = amt === '100' ? '1 元' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
       openConfirm(
         '确认在此插座启动充电？',
-        `即将向「${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${selectedSocket.port} 号物理口」下发「${amtLabel}」充电指令。请确认你的电瓶车充电器已插好在该号插座上！`,
+        `即将向“${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${selectedSocket.port} 号物理口”下发“${amtLabel}”充电指令。请确认电瓶车充电器已插好在该号插座上。`,
         () => runAction({ dryRun: false, direct: selectedSocket, amountMode: amt })
       );
     });
     $('btn-reserve-direct').addEventListener('click', () => {
       if (!selectedSocket) return;
       const amt = document.querySelector('#direct-amount-seg .seg-item.is-active')?.dataset.amt || 'all';
-      const amtLabel = amt === '100' ? '1 元试充' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
+      const amtLabel = amt === '100' ? '1 元' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
       openConfirm(
         '确认预约 06:05 来电自动充？',
-        `将锁定「${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${selectedSocket.port} 号物理口」，在 06:05 桩体恢复供电后自动以「${amtLabel}」启动充电（仅生效一次）。请确认你的充电器已插好在该口！`,
+        `将锁定“${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${selectedSocket.port} 号物理口”，在 06:05 桩体恢复供电后自动以“${amtLabel}”启动充电（仅生效一次）。请确认充电器已插好在该口。`,
         () =>
           submitReservation({
             devaddress: selectedSocket.devaddress,
@@ -1099,10 +1110,10 @@
     });
     $('btn-charge').addEventListener('click', () => {
       const amt = document.querySelector('#amount-seg .seg-item.is-active')?.dataset.amount || 'all';
-      const amtDesc = amt === '100' ? '1 元试充' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
+      const amtDesc = amt === '100' ? '1 元' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
       openConfirm(
         '确认检测并立即续充？',
-        `系统将先检查昨晚是否存在断电中断记录且原插座当前空闲，确认无误后以「${amtDesc}」恢复充电。`,
+        `系统将先检查昨晚是否存在断电中断记录且原插座当前空闲，确认无误后以“${amtDesc}”恢复充电。`,
         () => runAction({ dryRun: false, force: false })
       );
     });
@@ -1113,7 +1124,7 @@
           : '最近一次充电使用的设备与端口';
       openConfirm(
         '确认强制在原端口启动充电？',
-        `将跳过昨晚断电时间窗口检查，直接在「${portInfo}」（需当前空闲）启动充电。请确认你的车正插在该插座上！`,
+        `将跳过昨晚断电时间窗口检查，直接在“${portInfo}”（需当前空闲）启动充电。请确认充电器已插好在该插座上。`,
         () => runAction({ dryRun: false, force: true })
       );
     });
@@ -1172,8 +1183,8 @@
     $('btn-delete-account').addEventListener('click', () => {
       $('settings-modal').hidden = true;
       openConfirm(
-        '彻底抹除账号与全部云端密文？',
-        '删除后，你在 D1 数据库加密存储的 openId、偏好与执行日志将立即永久擦除，次日起不再自动续充。',
+        '确认删除账号与保存的凭证？',
+        '删除后，已加密保存的 openId、续充偏好与执行日志将立即清除，次日起不再自动续充。',
         async () => {
           await api('/api/account', { method: 'DELETE' });
           localStorage.removeItem('np_eid');

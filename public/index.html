@@ -1,47 +1,49 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-Hans">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#090d12" />
+  <meta name="theme-color" content="#0b0d10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="续充管家" />
-  <title>NEPTUNE · 智能续充与全校寻桩中枢</title>
+  <meta name="apple-mobile-web-app-title" content="续充寻桩" />
+  <title>浙大尼普顿续充与寻桩</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <!-- 矢量图标集（零 Emoji） -->
+  <!-- 统一 1.5px 线性图标集 -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z" fill="currentColor"/></symbol>
-    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v5h-5"/></symbol>
-    <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></symbol>
-    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
-    <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-    <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
-    <symbol id="i-nav" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></symbol>
-    <symbol id="i-crosshair" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
-    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
-    <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
-    <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
-    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
-    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
-    <symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v5"/></symbol>
-    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 10-12h-7l1-8Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v5h-5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+    <symbol id="i-nav" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 19-9-9 19-2-8-8-2Z"/></symbol>
+    <symbol id="i-crosshair" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></symbol>
   </svg>
 
-  <!-- ==================== 门禁：曜石液态玻璃登录舱 ==================== -->
+  <!-- ==================== 门禁登录 ==================== -->
   <div class="gate" id="gate" hidden>
-    <div class="gate-ambient" aria-hidden="true"></div>
-    <div class="gate-card glass">
+    <div class="gate-card">
       <div class="gate-brand">
         <div class="brand-emblem"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg></div>
-        <div>
-          <div class="eyebrow">NEPTUNE ENERGY OS</div>
-          <h1>智能续充与寻桩中枢</h1>
+        <div class="gate-heading">
+          <h1>浙大电瓶车寻桩与自动续充</h1>
+          <p class="gate-sub">五校区实时空位 · 夜间断电 06:05 自动恢复</p>
         </div>
       </div>
 
@@ -58,13 +60,13 @@
         </label>
         <label class="field">
           <span>设置独立访问口令（6～24 位）</span>
-          <input id="bind-pin" type="password" minlength="6" maxlength="24" placeholder="下次在其他设备登录时使用" />
+          <input id="bind-pin" type="password" minlength="6" maxlength="24" placeholder="在其他设备登录时使用" />
         </label>
         <label class="field" id="invite-wrap" hidden>
           <span>邀请码</span>
           <input id="bind-invite" type="text" placeholder="输入分享人提供的邀请码" />
         </label>
-        <button class="btn btn-glow btn-block btn-lg" type="submit" id="bind-submit">
+        <button class="btn btn-primary btn-block btn-lg" type="submit" id="bind-submit">
           <svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg>
           <span>核验身份并开启 06:05 自动续充</span>
         </button>
@@ -72,13 +74,13 @@
 
         <details class="guide-box">
           <summary>
-            <svg class="ic ic-sm" aria-hidden="true"><use href="#i-book"/></svg>
-            <span>怎么在微信里拿到这条链接？（2 分钟）</span>
+            <svg class="ic" aria-hidden="true"><use href="#i-book"/></svg>
+            <span>如何在微信中获取个人中心链接（约 2 分钟）</span>
           </summary>
           <ol>
-            <li>打开微信里的<strong>尼普顿充电小程序 / 公众号页面</strong>，进入「<strong>我的 / 个人中心</strong>」。</li>
-            <li>点击右上角「<strong>•••</strong>」选择「<strong>复制链接</strong>」（若无菜单可用电脑微信抓包获取含 <code>openId=</code> 的地址）。</li>
-            <li>确认包含 <code>openId=oXXXX...</code> 与 <code>employeeId=...</code>，整条原样粘贴即可。</li>
+            <li>打开微信中的<strong>尼普顿充电公众号页面</strong>，进入“<strong>我的 / 个人中心</strong>”。</li>
+            <li>点击右上角“<strong>•••</strong>”选择“<strong>复制链接</strong>”（若无菜单可在电脑微信中复制含 <code>openId=</code> 的地址）。</li>
+            <li>确认链接包含 <code>openId=oXXXX...</code> 与 <code>employeeId=...</code>，整条原样粘贴即可。</li>
           </ol>
         </details>
       </form>
@@ -93,28 +95,28 @@
           <span>独立访问口令</span>
           <input id="login-pin" type="password" maxlength="24" placeholder="输入绑定时设置的口令" />
         </label>
-        <button class="btn btn-glow btn-block btn-lg" type="submit" id="login-submit">进入能量驾驶舱</button>
+        <button class="btn btn-primary btn-block btn-lg" type="submit" id="login-submit">登录控制台</button>
         <p class="form-err" id="login-err" role="alert"></p>
       </form>
 
       <div class="security-note">
-        <svg class="ic ic-sm" aria-hidden="true"><use href="#i-shield"/></svg>
-        <span>AES-256-GCM 端侧密文存储 · 多账号隔离 · 每日上限 1 单</span>
+        <svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>
+        <span>AES-256-GCM 密文存储 · 多账号隔离 · 每日上限 1 单</span>
       </div>
     </div>
   </div>
 
-  <!-- ==================== 主驾驶舱：全屏暗黑地图 + 悬浮液态玻璃舱 ==================== -->
+  <!-- ==================== 主控制台：地图 + 侧栏面板 ==================== -->
   <div class="cockpit" id="app" hidden>
-    <!-- 底层全画幅暗黑高德矢量地图 -->
+    <!-- 底层高德矢量地图 -->
     <div id="amap-stage" class="amap-stage">
-      <div class="stage-fallback" id="stage-fallback">正在唤醒全校矢量地图…</div>
+      <div class="stage-fallback" id="stage-fallback">正在加载校区地图…</div>
     </div>
 
-    <!-- 顶部悬浮 HUD 导航栏 -->
+    <!-- 顶部状态与校区切换栏 -->
     <header class="hud-top">
-      <button type="button" class="hud-account glass" id="hud-account-btn" title="切换到 06:05 自动续充中心">
-        <span class="brand-emblem brand-sm"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-bolt"/></svg></span>
+      <button type="button" class="hud-account" id="hud-account-btn" title="切换到 06:05 续充面板">
+        <span class="brand-emblem brand-sm"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg></span>
         <div class="hud-acc-meta">
           <div class="hud-acc-row">
             <strong id="hud-balance">¥--</strong>
@@ -124,38 +126,38 @@
         </div>
       </button>
 
-      <!-- 五校区悬浮胶囊条 -->
-      <nav class="hud-campuses glass" id="campus-pills" aria-label="切换校区"></nav>
+      <!-- 五校区切换条 -->
+      <nav class="hud-campuses" id="campus-pills" aria-label="切换校区"></nav>
 
-      <!-- 右上角地图控制组 -->
-      <div class="hud-actions glass">
+      <!-- 右上角地图与账户操作 -->
+      <div class="hud-actions">
         <button type="button" class="hud-icon-btn" id="btn-map-style" title="切换深色/浅色底图" aria-label="切换底图明暗">
           <svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg>
         </button>
         <button type="button" class="hud-icon-btn" id="btn-map-fit" title="全览当前校区" aria-label="全览当前校区">
           <svg class="ic" aria-hidden="true"><use href="#i-crosshair"/></svg>
         </button>
-        <button type="button" class="hud-icon-btn" id="btn-refresh" title="刷新全站实时数据" aria-label="刷新全站实时数据">
+        <button type="button" class="hud-icon-btn" id="btn-refresh" title="刷新实时数据" aria-label="刷新实时数据">
           <svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>
         </button>
-        <button type="button" class="hud-icon-btn" id="btn-settings" title="个人设置与账号" aria-label="打开个人设置">
+        <button type="button" class="hud-icon-btn" id="btn-settings" title="偏好设置与账号" aria-label="打开偏好设置与账号">
           <svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg>
         </button>
       </div>
     </header>
 
-    <!-- 左侧（手机端底部抽屉）液态玻璃主控舱 -->
-    <aside class="dock glass" id="dock">
-      <!-- 手机端抽屉把手（点击在“收起看大地图 / 展开面板”之间切换） -->
+    <!-- 左侧（移动端底部抽屉）主控面板 -->
+    <aside class="dock" id="dock">
+      <!-- 移动端抽屉把手 -->
       <button type="button" class="dock-grabber" id="dock-grabber" aria-label="展开或收起控制面板">
         <span class="grabber-bar"></span>
         <span class="grabber-hint" id="grabber-hint">收起面板看大图</span>
       </button>
 
-      <!-- 显式告警横幅（余额不足 / 自动未开时出现） -->
+      <!-- 告警横幅 -->
       <div class="alert-strip" id="alert-banner" role="alert" hidden></div>
 
-      <!-- 主控舱顶部三段切换 -->
+      <!-- 主控面板三段切换 -->
       <div class="seg dock-nav" id="dock-tabs" role="tablist">
         <button type="button" class="seg-item is-active" data-dtab="stations" role="tab">
           全部点位 <em id="tab-free-badge"></em>
@@ -168,27 +170,27 @@
         </button>
       </div>
 
-      <!-- 视图 1：全校区点位雷达 + 深入单站每口插座矩阵 -->
+      <!-- 视图 1：校区站点列表 + 单站 12 口物理插座矩阵 -->
       <div class="dock-body" id="view-stations">
         <!-- 子视图 1A：全部站点列表 -->
         <div class="subview" id="stations-overview">
           <div class="search-bar">
-            <svg class="ic ic-sm search-ic" aria-hidden="true"><use href="#i-search"/></svg>
-            <input type="search" id="station-search" placeholder="搜索紫金港/玉泉点位（如 玉湖、留学生、医学院）" autocomplete="off" />
+            <svg class="ic search-ic" aria-hidden="true"><use href="#i-search"/></svg>
+            <input type="search" id="station-search" placeholder="搜索站点名称或桩号" autocomplete="off" />
           </div>
 
           <div class="direct-dev-wrap">
             <div class="direct-dev-bar" id="direct-dev-bar">
-              <svg class="ic ic-sm direct-dev-ic" aria-hidden="true"><use href="#i-plug"/></svg>
+              <svg class="ic direct-dev-ic" aria-hidden="true"><use href="#i-plug"/></svg>
               <input
                 type="text"
                 id="devid-input"
                 inputmode="numeric"
                 maxlength="64"
-                placeholder="输入 8 位桩号直查 12 口（如 50959128）"
+                placeholder="输入 8 位桩号查插座（如 50959128）"
                 autocomplete="off"
               />
-              <button type="button" class="btn btn-lookup btn-sm" id="btn-lookup-dev">点选插座</button>
+              <button type="button" class="btn btn-lookup" id="btn-lookup-dev">点选插座</button>
             </div>
             <div class="quick-dev-row" id="quick-dev-row" hidden>
               <button type="button" class="quick-dev-chip" id="btn-quick-dev">常用桩 #—</button>
@@ -204,32 +206,32 @@
           </div>
 
           <div class="station-list" id="zju-list">
-            <div class="empty-state">正在扫描全校充电桩实时信号…</div>
+            <div class="empty-state">正在读取五校区站点…</div>
           </div>
         </div>
 
-        <!-- 子视图 1B：单站点深入透视（每台主控器 1..12 号物理口矩阵 + 点选直接充电） -->
+        <!-- 子视图 1B：单站点 1..12 号物理插座矩阵 -->
         <div class="subview" id="station-inspector" hidden>
           <div class="inspector-bar">
             <button type="button" class="back-btn" id="btn-back-list">
-              <svg class="ic ic-sm" aria-hidden="true"><use href="#i-back"/></svg>
+              <svg class="ic" aria-hidden="true"><use href="#i-back"/></svg>
               <span>全部点位</span>
             </button>
             <div class="inspector-actions">
               <button type="button" class="mini-btn" id="btn-reload-ports">
-                <svg class="ic ic-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+                <svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>
                 <span>刷新插座</span>
               </button>
               <a id="insp-nav-link" class="mini-btn mini-btn-accent" target="_blank" rel="noopener">
-                <svg class="ic ic-sm" aria-hidden="true"><use href="#i-nav"/></svg>
+                <svg class="ic" aria-hidden="true"><use href="#i-nav"/></svg>
                 <span>高德导航</span>
               </a>
             </div>
           </div>
 
           <div class="insp-hero">
-            <div>
-              <span class="eyebrow" id="insp-campus">—</span>
+            <div class="insp-title-wrap">
+              <span class="meta-caption" id="insp-campus">—</span>
               <h2 id="insp-name">—</h2>
             </div>
             <div class="insp-kpi">
@@ -238,31 +240,29 @@
             </div>
           </div>
 
-          <!-- 点选任意空闲或离线插座后的内联充电/预约操作舱 -->
+          <!-- 点选空闲或离线插座后的操作区 -->
           <div class="socket-Order-box" id="socket-action-box" hidden>
             <div class="socket-order-top">
-              <div>
-                <span class="eyebrow" id="sel-socket-eyebrow">已锁定空闲物理插座</span>
-                <strong id="sel-socket-title">—</strong>
-              </div>
+              <span class="meta-caption" id="sel-socket-eyebrow">已选空闲插座</span>
               <button type="button" class="mini-btn" id="btn-copy-dev">
-                <svg class="ic ic-sm" aria-hidden="true"><use href="#i-copy"/></svg>
-                <span id="copy-dev-label">复制设备号</span>
+                <svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>
+                <span id="copy-dev-label">复制编号</span>
               </button>
             </div>
+            <strong class="socket-order-title" id="sel-socket-title">—</strong>
             <div class="socket-order-controls">
               <div class="seg seg-compact" id="direct-amount-seg">
                 <button type="button" class="seg-item is-active" data-amt="all">充满</button>
-                <button type="button" class="seg-item" data-amt="200">2元</button>
-                <button type="button" class="seg-item" data-amt="100">1元</button>
+                <button type="button" class="seg-item" data-amt="200">2 元</button>
+                <button type="button" class="seg-item" data-amt="100">1 元</button>
               </div>
               <div class="socket-order-btns">
-                <button type="button" class="btn btn-glow btn-sm" id="btn-direct-charge">
-                  <svg class="ic ic-sm" aria-hidden="true"><use href="#i-bolt"/></svg>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-direct-charge">
+                  <svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg>
                   <span>在此口启动充电</span>
                 </button>
-                <button type="button" class="btn btn-reserve btn-sm" id="btn-reserve-direct">
-                  <svg class="ic ic-sm" aria-hidden="true"><use href="#i-clock"/></svg>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-reserve-direct">
+                  <svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg>
                   <span>预约 06:05 充</span>
                 </button>
               </div>
@@ -270,25 +270,24 @@
           </div>
 
           <div class="socket-legend">
-            <span><i class="dot free"></i>空闲(可点选)</span>
-            <span><i class="dot offline"></i>离线(可强开/预约)</span>
+            <span><i class="dot free"></i>空闲（可点选）</span>
+            <span><i class="dot offline"></i>离线（可预约）</span>
             <span><i class="dot busy"></i>充电中</span>
             <span><i class="dot float"></i>浮充</span>
             <span><i class="dot fault"></i>故障</span>
           </div>
 
           <div class="controllers-stack" id="controllers-stack">
-            <div class="empty-state">正在读取主控器单口状态…</div>
+            <div class="empty-state">正在读取主控器插座状态…</div>
           </div>
         </div>
       </div>
 
-      <!-- 视图 2：06:05 自动续充中心 -->
+      <!-- 视图 2：06:05 自动续充 -->
       <div class="dock-body" id="view-charge" hidden>
         <div class="telemetry-card">
-          <div class="telemetry-glow" aria-hidden="true"></div>
           <div class="telemetry-head">
-            <span class="eyebrow" id="user-name-label">NEPTUNE WALLET</span>
+            <span class="telemetry-label" id="user-name-label">账户余额</span>
             <span class="mono-badge" id="user-badge">—</span>
           </div>
           <div class="telemetry-balance">
@@ -301,11 +300,11 @@
           </div>
         </div>
 
-        <!-- 06:05 定时守护条 -->
+        <!-- 06:05 定时值守开关 -->
         <div class="panel-box auto-panel">
           <div class="auto-info">
             <strong id="sched-headline">每日 06:05 自动续充</strong>
-            <span id="sched-sub">云端 Cron 准点守护中</span>
+            <span id="sched-sub">云端定时检测昨晚断电记录</span>
           </div>
           <label class="switch" aria-label="自动续充总开关">
             <input type="checkbox" id="toggle-auto" checked />
@@ -316,20 +315,20 @@
         <!-- 06:05 来电自动充单次预约卡 -->
         <div class="panel-box reserve-panel" id="reserve-panel" hidden>
           <div class="reserve-info">
-            <span class="eyebrow reserve-eyebrow">06:05 来电自动充预约（仅生效一次）</span>
+            <span class="meta-caption">06:05 自动充预约（仅生效一次）</span>
             <strong id="reserve-title">—</strong>
             <span id="reserve-sub">—</span>
           </div>
           <button type="button" class="mini-btn mini-btn-danger" id="btn-cancel-reserve">取消预约</button>
         </div>
 
-        <!-- 上次充电桩一键透视入口 -->
+        <!-- 上次充电插座入口 -->
         <button type="button" class="panel-box last-port-jump" id="btn-jump-my-station" hidden>
-          <div>
-            <span class="eyebrow">上次充电插座</span>
+          <div class="last-port-info">
+            <span class="meta-caption">上次充电插座</span>
             <strong id="my-last-summary">—</strong>
           </div>
-          <span class="jump-arrow">透视单口 <svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron"/></svg></span>
+          <span class="jump-arrow">查看插座 <svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></span>
         </button>
 
         <!-- 判定规则与金额 -->
@@ -341,7 +340,7 @@
             </div>
             <div class="seg" id="mode-seg">
               <button type="button" class="seg-item is-active" data-mode="smart">智能兜底</button>
-              <button type="button" class="seg-item" data-mode="strict">严格(仅39)</button>
+              <button type="button" class="seg-item" data-mode="strict">严格（仅 39）</button>
               <button type="button" class="seg-item" data-mode="loose">宽松模式</button>
             </div>
           </div>
@@ -349,25 +348,25 @@
           <div class="control-block">
             <div class="control-head">
               <span>默认续充档位</span>
-              <em>money=7 对齐网页端</em>
+              <em class="mono-meta">money=7 对齐网页端</em>
             </div>
             <div class="seg" id="amount-seg">
               <button type="button" class="seg-item is-active" data-amount="all">按余额充满</button>
               <button type="button" class="seg-item" data-amount="200">2 元</button>
-              <button type="button" class="seg-item" data-amount="100">1 元(试充)</button>
+              <button type="button" class="seg-item" data-amount="100">1 元</button>
             </div>
           </div>
 
-          <button class="btn btn-glow btn-block btn-lg" type="button" id="btn-charge">
+          <button class="btn btn-primary btn-block btn-lg" type="button" id="btn-charge">
             <svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg>
             <span>检测昨晚断电并立即续充</span>
           </button>
-          <button class="btn btn-socket-entry btn-block" type="button" id="btn-pick-socket">
-            <svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"/></svg>
-            <span>点选插座（选空口 / 输 8 位桩号）</span>
+          <button class="btn btn-secondary btn-block" type="button" id="btn-pick-socket">
+            <svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg>
+            <span>点选插座 / 输入桩号</span>
           </button>
           <div class="btn-row">
-            <button class="btn btn-ghost" type="button" id="btn-detect">仅检测(不扣费)</button>
+            <button class="btn btn-ghost" type="button" id="btn-detect">仅检测（不扣费）</button>
             <button class="btn btn-ghost" type="button" id="btn-force">强制原口续充</button>
           </div>
         </div>
@@ -391,9 +390,9 @@
     </aside>
   </div>
 
-  <!-- 二次确认模态框 -->
+  <!-- 二次确认弹窗 -->
   <div class="modal-backdrop" id="confirm-modal" hidden>
-    <div class="modal-sheet glass" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
       <div class="modal-head">
         <h3 id="confirm-title">确认启动充电</h3>
         <button type="button" class="hud-icon-btn" id="confirm-close" aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -401,16 +400,16 @@
       <p class="modal-desc" id="confirm-desc"></p>
       <div class="btn-row">
         <button type="button" class="btn btn-ghost" id="confirm-cancel">取消</button>
-        <button type="button" class="btn btn-glow" id="confirm-ok">确认下单</button>
+        <button type="button" class="btn btn-primary" id="confirm-ok">确认下单</button>
       </div>
     </div>
   </div>
 
-  <!-- 设置与账户管理模态框 -->
+  <!-- 偏好设置与账号弹窗 -->
   <div class="modal-backdrop" id="settings-modal" hidden>
-    <div class="modal-sheet glass" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal-head">
-        <h3 id="settings-title">驾驶舱偏好与账户</h3>
+        <h3 id="settings-title">偏好设置与账号</h3>
         <button type="button" class="hud-icon-btn" id="settings-close" aria-label="关闭设置"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <form id="settings-form" class="gate-form">
@@ -428,7 +427,7 @@
           <span>修改独立口令（留空则不修改）</span>
           <input type="password" id="set-new-pin" minlength="6" maxlength="24" placeholder="输入 6～24 位新口令" />
         </label>
-        <button type="submit" class="btn btn-glow btn-block">保存偏好设置</button>
+        <button type="submit" class="btn btn-primary btn-block">保存偏好设置</button>
         <p class="form-err" id="settings-msg" role="alert"></p>
       </form>
 
@@ -436,7 +435,7 @@
       <div class="btn-stack">
         <button type="button" class="btn btn-ghost btn-block" id="btn-rebind">重新粘贴 / 更新尼普顿链接</button>
         <button type="button" class="btn btn-ghost btn-block" id="btn-logout">退出当前设备登录</button>
-        <button type="button" class="btn btn-danger btn-block" id="btn-delete-account">彻底抹除我的账号与云端密文</button>
+        <button type="button" class="btn btn-danger btn-block" id="btn-delete-account">删除账号与保存的凭证</button>
       </div>
     </div>
   </div>
