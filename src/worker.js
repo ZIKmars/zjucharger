@@ -16,6 +16,8 @@ import {
   buildUserDashboardState,
   runScheduledAutoCharge,
   fetchStationControllers,
+  saveUserReservation,
+  cancelUserReservation,
 } from './service.js';
 import { fetchAllCampusStations } from './zju.js';
 
@@ -323,6 +325,7 @@ async function handleApi(request, env) {
         force,
         directTarget,
         amountModeOverride: body.amountMode || null,
+        maxConfirmAttempts: 7,
       });
       return jsonResponse(res);
     } catch (err) {
@@ -336,6 +339,34 @@ async function handleApi(request, env) {
       );
       return jsonResponse({ ok: false, result: 'error', message: err.message }, 502);
     }
+  }
+
+  // 预约下一次 06:05 来电自动充（仅生效一次）
+  if (pathname === '/api/reserve' && method === 'POST') {
+    const body = await readJsonBody(request);
+    try {
+      const reservation = await saveUserReservation({
+        db: env.DB,
+        userRow,
+        devaddress: body.devaddress,
+        port: body.port,
+        amountMode: body.amountMode,
+        deviceName: body.deviceName,
+        baseUrl,
+      });
+      return jsonResponse({ ok: true, reservation });
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err.message, message: err.message }, 400);
+    }
+  }
+
+  // 取消 06:05 单次预约
+  if (pathname === '/api/reserve' && method === 'DELETE') {
+    await cancelUserReservation({
+      db: env.DB,
+      uid: userRow.uid,
+    });
+    return jsonResponse({ ok: true, reservation: null });
   }
 
   // 更新个人设置（自动开关、判定模式、金额档位、断电窗口、修改口令）
@@ -392,6 +423,7 @@ async function handleApi(request, env) {
   if (pathname === '/api/account' && method === 'DELETE') {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM runs WHERE uid = ?').bind(userRow.uid),
+      env.DB.prepare('DELETE FROM meta WHERE k = ?').bind('reserve:' + userRow.uid),
       env.DB.prepare('DELETE FROM users WHERE uid = ?').bind(userRow.uid),
     ]);
     return jsonResponse({ ok: true }, 200, { 'Set-Cookie': clearSessionCookie(isSecure) });

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import worker from '../src/worker.js';
 import { encryptSecret, hashPin, signSession } from '../src/crypto.js';
-import { bjToTs } from '../src/neptune.js';
+import { NeptuneClient, bjToTs } from '../src/neptune.js';
 
 const TEST_MASTER_KEY = 'worker-unit-test-master-key-at-least-32-chars';
 
@@ -265,4 +265,173 @@ test('wrangler.jsonc enables Workers Observability + Traces and configures expan
     '5,10,15,20,25,30,35,40,45,50,55 22 * * *',
     '0,15,30,45 23 * * *',
   ]);
+});
+
+test('POST /api/reserve, DELETE /api/reserve, DELETE /api/account cleanup, and POST /api/charge maxConfirmAttempts=7', async (t) => {
+  const db = createMockD1();
+  const uid = 'u_reserve_api_01';
+  const openIdEnc = await encryptSecret('ouis3uReserveApiUser1234567890', TEST_MASTER_KEY);
+  const pinHash = await hashPin('654321', 2000);
+  const now = Date.now();
+
+  await db
+    .prepare(
+      `INSERT INTO users (uid, area_id, employee_id, nickname, open_id_enc, pin_hash, last_balance, created_at, updated_at)
+       VALUES (?, '6', '800001', '接口测试同学', ?, ?, 500, ?, ?)`
+    )
+    .bind(uid, openIdEnc, pinHash, now, now)
+    .run();
+
+  const token = await signSession(uid, TEST_MASTER_KEY, 3600);
+  const authCookie = `np_sess=${encodeURIComponent(token)}`;
+  const env = { DB: db, MASTER_KEY: TEST_MASTER_KEY };
+  const { ctx } = createSpyCtx();
+
+  // 1) 未登录请求 POST /api/reserve -> 401
+  const unauthRes = await worker.fetch(
+    new Request('https://charge.zikmars.top/api/reserve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ devaddress: '50959128', port: '3' }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(unauthRes.status, 401);
+
+  // 2) 非法设备号 -> 400
+  const invalidRes = await worker.fetch(
+    new Request('https://charge.zikmars.top/api/reserve', {
+      method: 'POST',
+      headers: { Cookie: authCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ devaddress: 'abc', port: '3' }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(invalidRes.status, 400);
+  const invalidBody = await invalidRes.json();
+  assert.equal(invalidBody.ok, false);
+  assert.match(invalidBody.error, /设备号/);
+
+  // 3) 合法创建预约 -> 200 ok:true
+  const createRes = await worker.fetch(
+    new Request('https://charge.zikmars.top/api/reserve', {
+      method: 'POST',
+      headers: { Cookie: authCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        devaddress: '50959128',
+        port: '03',
+        amountMode: '200',
+        deviceName: '紫金港玉湖',
+      }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(createRes.status, 200);
+  const createBody = await createRes.json();
+  assert.equal(createBody.ok, true);
+  assert.equal(createBody.reservation.devaddress, '50959128');
+  assert.equal(createBody.reservation.port, '3');
+  assert.equal(createBody.reservation.amountMode, '200');
+  assert.equal(createBody.reservation.deviceName, '紫金港玉湖');
+
+  const metaRow = await db.prepare('SELECT v FROM meta WHERE k = ?').bind(`reserve:${uid}`).first();
+  assert.ok(metaRow?.v);
+
+  // 4) DELETE /api/reserve -> 200 并清除 meta
+  const delRes = await worker.fetch(
+    new Request('https://charge.zikmars.top/api/reserve', {
+      method: 'DELETE',
+      headers: { Cookie: authCookie },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(delRes.status, 200);
+  const delBody = await delRes.json();
+  assert.deepEqual(delBody, { ok: true, reservation: null });
+  assert.equal(await db.prepare('SELECT v FROM meta WHERE k = ?').bind(`reserve:${uid}`).first(), null);
+
+  // 5) POST /api/charge 使用 maxConfirmAttempts=7 且在设备无响应时返回 canReserve + target
+  let capturedConfirmCap = null;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = String(url);
+    if (u.endsWith('/wxn/getUserInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: { employeeid: '800001', areaid: 6, nickname: '接口测试同学', readyaccountmoney: 500 },
+        })
+      );
+    }
+    if (u.endsWith('/wxn/getDeviceInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: {
+            devaddress: '50959128',
+            devdescript: '紫金港玉湖',
+            isWorkTime: 0,
+            portSize: 12,
+            portstatur: '000000000000',
+          },
+        })
+      );
+    }
+    if (u.endsWith('/wxn/isChargeing')) {
+      return new Response(JSON.stringify({ success: true, obj: null }));
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  });
+  t.mock.method(NeptuneClient.prototype, 'beginCharge', async (opts) => {
+    capturedConfirmCap = opts.maxConfirmAttempts;
+    return { success: false, msg: '设备无响应', stage: 2, attempts: opts.maxConfirmAttempts };
+  });
+
+  const chargeRes = await worker.fetch(
+    new Request('https://charge.zikmars.top/api/charge', {
+      method: 'POST',
+      headers: { Cookie: authCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ devaddress: '50959128', port: '5', amountMode: '100' }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(chargeRes.status, 200);
+  const chargeBody = await chargeRes.json();
+  assert.equal(capturedConfirmCap, 7);
+  assert.equal(chargeBody.ok, false);
+  assert.equal(chargeBody.canReserve, true);
+  assert.deepEqual(chargeBody.target, {
+    devaddress: '50959128',
+    deviceName: '紫金港玉湖',
+    port: '5',
+    amountMode: '100',
+  });
+
+  // 6) 重新创建预约后执行 DELETE /api/account -> 同时彻底删除 meta 中的 reserve:<uid>
+  await worker.fetch(
+    new Request('https://charge.zikmars.top/api/reserve', {
+      method: 'POST',
+      headers: { Cookie: authCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ devaddress: '50959128', port: '5', deviceName: '紫金港玉湖' }),
+    }),
+    env,
+    ctx
+  );
+  assert.ok(await db.prepare('SELECT v FROM meta WHERE k = ?').bind(`reserve:${uid}`).first());
+
+  const delAccRes = await worker.fetch(
+    new Request('https://charge.zikmars.top/api/account', {
+      method: 'DELETE',
+      headers: { Cookie: authCookie },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(delAccRes.status, 200);
+  assert.equal(await db.prepare('SELECT v FROM meta WHERE k = ?').bind(`reserve:${uid}`).first(), null);
+  assert.equal(await db.prepare('SELECT * FROM users WHERE uid = ?').bind(uid).first(), null);
 });

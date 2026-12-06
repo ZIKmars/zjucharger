@@ -170,6 +170,7 @@ export function summarizeDevice(info, devaddress) {
     address: String(info.devaddress || devaddress),
     name: info.devdescript || `设备 ${devaddress}`,
     workTime: info.workTime || '06:00-24:00',
+    isWorkTime: info.isWorkTime !== undefined && info.isWorkTime !== null ? Number(info.isWorkTime) : 1,
     portSize: Number(info.portSize) || ports.length,
     ports,
     free,
@@ -188,7 +189,7 @@ export async function fetchStationControllers({
   baseUrl = DEFAULT_BASE_URL,
   fetchImpl = (...a) => globalThis.fetch(...a),
 }) {
-  const uniqueIds = [...new Set(devids.map((x) => String(x || '').trim()).filter((x) => /^\d{6,}$/.test(x)))].slice(
+  const uniqueIds = [...new Set(devids.map((x) => String(x || '').trim()).filter((x) => /^\d{6,14}$/.test(x)))].slice(
     0,
     15
   );
@@ -224,6 +225,7 @@ export async function fetchStationControllers({
       name: `设备 ${dev}`,
       error: String(r.reason?.message || r.reason),
       workTime: '',
+      isWorkTime: 1,
       portSize: 0,
       free: 0,
       busy: 0,
@@ -395,6 +397,134 @@ async function appendRun(db, { uid, triggerType, result, message, devaddress = '
 }
 
 /**
+ * 计算下一次 06:05 早晨自动续充调度所属日期 YYYYMMDD（北京时间）
+ * - 00:00 ~ 07:39（含凌晨断电后及早晨补跑窗口结束前）：取今日
+ * - 07:40 ~ 23:59：取明日
+ */
+export function computeNextAutoDay(nowMs = Date.now()) {
+  const bj = bjParts(beijingNow(nowMs));
+  const minuteOfDay = bj.hh * 60 + bj.mm;
+  if (minuteOfDay < 7 * 60 + 40) {
+    return bjDayStr(nowMs, 0);
+  }
+  return bjDayStr(nowMs, 1);
+}
+
+/**
+ * 保存用户单次 06:05 来电自动充预约（零 DDL 变更，存于 meta 表 key = 'reserve:' + uid）
+ */
+export async function saveUserReservation({
+  db,
+  userRow,
+  devaddress,
+  port,
+  amountMode,
+  deviceName,
+  baseUrl = DEFAULT_BASE_URL,
+  nowMs = Date.now(),
+  fetchImpl,
+}) {
+  const cleanDev = String(devaddress || '').trim();
+  if (!/^\d{6,14}$/.test(cleanDev)) {
+    throw new Error('请输入有效的充电桩设备号（通常为 8 位数字）');
+  }
+
+  const rawPort = String(port ?? '').trim();
+  const portNum = /^\d+$/.test(rawPort) ? Number.parseInt(rawPort, 10) : NaN;
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 24) {
+    throw new Error('请选择有效的插座编号（1～24）');
+  }
+
+  const chosenAmt = ['all', '200', '100'].includes(amountMode) ? amountMode : (userRow?.amount_mode || 'all');
+
+  let resolvedName = String(deviceName || '').trim();
+  if (!resolvedName) {
+    let devInfo = null;
+    try {
+      const client = new NeptuneClient({
+        openId: '',
+        areaId: userRow?.area_id || '6',
+        employeeId: userRow?.employee_id || '',
+        baseUrl,
+        fetchImpl,
+      });
+      devInfo = await client.getDeviceInfo(cleanDev);
+      if (devInfo?.devdescript) {
+        resolvedName = String(devInfo.devdescript).trim();
+      }
+    } catch {
+      // 网络抖动或设备离线时回退默认名称，不阻断夜间预约
+    }
+    if (devInfo?.portSize && portNum > Number(devInfo.portSize)) {
+      throw new Error(`物理端口 ${portNum} 超出设备范围（共 ${devInfo.portSize} 口）`);
+    }
+  }
+
+  const targetDay = computeNextAutoDay(nowMs);
+  const reservation = {
+    targetDay,
+    devaddress: cleanDev,
+    deviceName: resolvedName || `设备 ${cleanDev}`,
+    port: String(portNum),
+    amountMode: chosenAmt,
+    createdAt: nowMs,
+  };
+
+  await db
+    .prepare('INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = ?2')
+    .bind(`reserve:${userRow.uid}`, JSON.stringify(reservation))
+    .run();
+
+  if (targetDay === bjDayStr(nowMs, 0) && (userRow?.last_success_day || '') !== targetDay) {
+    await db
+      .prepare(
+        "UPDATE users SET sched_day = ?1, sched_state = 'pending', sched_attempts = 0, last_attempt_at = 0, updated_at = ?2 WHERE uid = ?3"
+      )
+      .bind(targetDay, nowMs, userRow.uid)
+      .run();
+  }
+
+  return reservation;
+}
+
+export async function cancelUserReservation({ db, uid }) {
+  await db
+    .prepare('DELETE FROM meta WHERE k = ?')
+    .bind(`reserve:${uid}`)
+    .run();
+  return null;
+}
+
+export async function getUserReservation({ db, uid, nowMs = Date.now() }) {
+  const row = await db
+    .prepare('SELECT v FROM meta WHERE k = ?')
+    .bind(`reserve:${uid}`)
+    .first();
+  if (!row || !row.v) return null;
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(row.v);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.targetDay) {
+    return null;
+  }
+
+  if (String(parsed.targetDay) < bjDayStr(nowMs, 0)) {
+    await db
+      .prepare('DELETE FROM meta WHERE k = ?')
+      .bind(`reserve:${uid}`)
+      .run()
+      .catch(() => {});
+    return null;
+  }
+
+  return parsed;
+}
+
+/**
  * 单用户检测与续充执行器
  * - dryRun=true：仅检测与预览参数，绝不调用 beginCharge
  * - force=true ：使用最近一次充电记录的设备与物理端口直接恢复充电
@@ -475,8 +605,45 @@ export async function executeUserCharge({
       devaddress: String(directTarget.devaddress).trim(),
       port: cleanPort,
     };
-    matchReason = '用户手动点选空闲插座充电';
-    pushStep('detect', 'ok', `已锁定目标插座：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口`);
+    matchReason =
+      triggerType === 'reserve' ? '06:05 来电自动充预约插座' : '用户手动点选空闲插座充电';
+
+    if (triggerType === 'reserve') {
+      let activeOrder = null;
+      try {
+        activeOrder = await client.getActiveCharge();
+      } catch {
+        // 忽略瞬时查询抖动，不中断后续预约充电流程
+      }
+      if (activeOrder) {
+        const activeDev = String(activeOrder.devaddress || targetRecord.devaddress);
+        const activePort = String(
+          Number.parseInt(String(activeOrder.devport || targetRecord.port), 10) || targetRecord.port
+        );
+        const msg = `当前已有正在进行的充电订单（设备 ${activeDev} · ${activePort} 号口），跳过重复下单`;
+        pushStep('detect', 'skip', msg);
+        if (!dryRun) {
+          await appendRun(db, {
+            uid: userRow.uid,
+            triggerType,
+            result: 'already',
+            message: msg,
+            devaddress: activeDev,
+            port: activePort,
+            durationMs: Date.now() - startedAt,
+          });
+        }
+        return { ok: true, result: 'already', message: msg, steps, balance, record: targetRecord };
+      }
+    }
+
+    pushStep(
+      'detect',
+      'ok',
+      triggerType === 'reserve'
+        ? `执行 06:05 预约充电：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口`
+        : `已锁定目标插座：设备 ${targetRecord.devaddress} · ${targetRecord.port} 号物理口`
+    );
   } else if (force) {
     const bjNow = beijingNow(nowMs);
     const curTerm = bjTerm(bjNow);
@@ -639,7 +806,42 @@ export async function executeUserCharge({
     return { ok: false, result: 'error', message: msg, steps, balance, device: deviceSummary };
   }
 
+  const amountMode = amountModeOverride || userRow.amount_mode || 'all';
+  const targetObj = {
+    devaddress: targetRecord.devaddress,
+    deviceName: deviceSummary.name,
+    port: targetRecord.port,
+    amountMode,
+  };
+
   if (portCode !== '0') {
+    if (portCode === '4' && triggerType !== 'reserve' && triggerType !== 'auto') {
+      const msg = `${deviceSummary.name} · ${targetRecord.port} 号口当前「离线」（夜间可能物理拉闸断电），暂无法立即通电`;
+      pushStep('port', 'fail', msg);
+      if (!dryRun) {
+        await appendRun(db, {
+          uid: userRow.uid,
+          triggerType,
+          result: 'error',
+          message: msg,
+          devaddress: targetRecord.devaddress,
+          port: targetRecord.port,
+          durationMs: Date.now() - startedAt,
+        });
+      }
+      return {
+        ok: false,
+        result: 'error',
+        canReserve: true,
+        message: msg,
+        steps,
+        balance,
+        record: targetRecord,
+        device: deviceSummary,
+        target: targetObj,
+      };
+    }
+
     const statusLabel = PORT_STATUS[portCode]?.label || `非空闲(${portCode})`;
     const msg = `${deviceSummary.name} · ${targetRecord.port} 号口当前「${statusLabel}」，暂不可续充`;
     pushStep('port', 'fail', msg);
@@ -667,7 +869,6 @@ export async function executeUserCharge({
 
   pushStep('port', 'ok', `${deviceSummary.name} · ${targetRecord.port} 号物理口当前空闲，准备就绪`);
 
-  const amountMode = amountModeOverride || userRow.amount_mode || 'all';
   const requiredCents = amountMode === '200' ? 200 : amountMode === '100' ? 100 : 100;
   if (balance < requiredCents) {
     const msg = `账户余额 ${centsToYuan(balance)} 不足最低启动金额 ${centsToYuan(requiredCents)}`;
@@ -746,6 +947,11 @@ export async function executeUserCharge({
   if (chargeRes.success) {
     const msg = `已恢复充电：${deviceSummary.name} · ${targetRecord.port} 号口（第 ${chargeRes.attempts} 次硬件确认成功）`;
     pushStep('charge', 'ok', msg);
+    await db
+      .prepare('DELETE FROM meta WHERE k = ?')
+      .bind(`reserve:${userRow.uid}`)
+      .run()
+      .catch(() => {});
     await appendRun(db, {
       uid: userRow.uid,
       triggerType,
@@ -791,13 +997,19 @@ export async function executeUserCharge({
   }
 
   // 主控器超时兜底：若 4G 回执晚到但硬件其实已通电启动，复查一次 /wxn/isChargeing
-  if (String(chargeRes.msg || '').includes('设备无响应')) {
+  const isNoResponse = String(chargeRes.msg || '').includes('设备无响应');
+  if (isNoResponse) {
     try {
       await client.sleepImpl(2000);
       const active = await client.getActiveCharge();
       if (active && String(active.devaddress || '') === String(targetRecord.devaddress)) {
         const msg = `已恢复充电：${deviceSummary.name} · ${targetRecord.port} 号口（硬件延迟回执确认在充）`;
         pushStep('charge', 'ok', msg);
+        await db
+          .prepare('DELETE FROM meta WHERE k = ?')
+          .bind(`reserve:${userRow.uid}`)
+          .run()
+          .catch(() => {});
         await appendRun(db, {
           uid: userRow.uid,
           triggerType,
@@ -838,6 +1050,7 @@ export async function executeUserCharge({
   return {
     ok: false,
     result: 'error',
+    ...(isNoResponse ? { canReserve: true, target: targetObj } : {}),
     message: errMsg,
     steps,
     balance,
@@ -901,10 +1114,12 @@ export async function buildUserDashboardState({ db, userRow, masterKey, baseUrl 
 
   const todayStr = bjDayStr();
   const isTodayPlan = userRow.sched_day === todayStr;
+  const reservation = await getUserReservation({ db, uid: userRow.uid });
 
   return {
     ok: true,
     now: bjStamp(),
+    reservation,
     account: {
       uid: userRow.uid,
       name: nickname,
@@ -1004,23 +1219,60 @@ export async function runScheduledAutoCharge({
 
   return withCronLease(db, curNow() / 1000, async () => {
     const todayStr = bjDayStr(nowMs);
-    const { results: enabledUsers } = await db
-      .prepare('SELECT * FROM users WHERE auto_enabled = 1 ORDER BY last_attempt_at ASC')
+
+    // 读取单次 06:05 来电自动充预约记录，清理过期数据并构建今日预约表
+    const { results: reserveRows } = await db
+      .prepare("SELECT k, v FROM meta WHERE k LIKE 'reserve:%'")
       .all();
+    const reservationsMap = new Map();
+    for (const row of reserveRows || []) {
+      const uid = String(row.k || '').slice('reserve:'.length);
+      if (!uid) continue;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(row.v);
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || typeof parsed !== 'object' || !parsed.targetDay || String(parsed.targetDay) < todayStr) {
+        await db
+          .prepare('DELETE FROM meta WHERE k = ?')
+          .bind(row.k)
+          .run()
+          .catch(() => {});
+        continue;
+      }
+      if (String(parsed.targetDay) === todayStr) {
+        reservationsMap.set(uid, parsed);
+      }
+    }
+
+    const { results: allUsers } = await db
+      .prepare('SELECT * FROM users ORDER BY last_attempt_at ASC')
+      .all();
+    const candidateUsers = (allUsers || []).filter(
+      (u) => Number(u.auto_enabled) === 1 || reservationsMap.has(u.uid)
+    );
 
     let subrequests = 0;
     let processed = 0;
     const summary = [];
 
-    for (const u of enabledUsers || []) {
+    for (const u of candidateUsers) {
       if (subrequests >= MAX_CRON_SUBREQUESTS) {
         break; // 剩余用户交给下一个 5 分钟 Cron tick 继续处理
       }
 
       const attemptNow = curNow();
+      const resv = reservationsMap.get(u.uid) || null;
 
       // 1) 当天已经自动续充成功过 -> 绝对不再下单
-      if (u.last_success_day === todayStr) continue;
+      if (u.last_success_day === todayStr) {
+        if (resv) {
+          await cancelUserReservation({ db, uid: u.uid }).catch(() => {});
+        }
+        continue;
+      }
 
       // 2) 当天已经判定无需续充（no_record / already / balance_low）或次数耗尽 -> 跳过
       const isSameDay = u.sched_day === todayStr;
@@ -1029,6 +1281,9 @@ export async function runScheduledAutoCharge({
 
       if (isSameDay && (state === 'done' || state === 'exhausted')) continue;
       if (attempts >= MAX_DAILY_AUTO_ATTEMPTS) {
+        if (resv) {
+          await cancelUserReservation({ db, uid: u.uid }).catch(() => {});
+        }
         await db
           .prepare('UPDATE users SET sched_day = ?, sched_state = ? WHERE uid = ?')
           .bind(todayStr, 'exhausted', u.uid)
@@ -1036,8 +1291,9 @@ export async function runScheduledAutoCharge({
         continue;
       }
 
-      // 3) 检查用户设定的计划起始时间（默认 06:05）
-      const [uh, um] = String(u.auto_time || '06:05').split(':').map(Number);
+      // 3) 检查计划起始时间（单次预约固定从 06:05 起执行，常规自动续充按用户设定时间）
+      const effectiveAutoTime = resv ? '06:05' : (u.auto_time || '06:05');
+      const [uh, um] = String(effectiveAutoTime).split(':').map(Number);
       const userStartMin = (Number.isFinite(uh) ? uh : 6) * 60 + (Number.isFinite(um) ? um : 5);
       const curBj = bjParts(beijingNow(attemptNow));
       const curMinuteOfDay = curBj.hh * 60 + curBj.mm;
@@ -1074,9 +1330,11 @@ export async function runScheduledAutoCharge({
           baseUrl,
           maxChargeTime,
           minDetectMinutes,
-          triggerType: 'auto',
+          triggerType: resv ? 'reserve' : 'auto',
           dryRun: false,
           force: false,
+          directTarget: resv ? { devaddress: resv.devaddress, port: resv.port } : null,
+          amountModeOverride: resv ? resv.amountMode : null,
           nowMs: attemptNow,
           fetchImpl,
           sleepImpl,
@@ -1098,6 +1356,13 @@ export async function runScheduledAutoCharge({
           finalState = 'exhausted';
         }
 
+        if (
+          resv &&
+          (['success', 'already', 'balance_low'].includes(res.result) || finalState === 'exhausted')
+        ) {
+          await cancelUserReservation({ db, uid: u.uid }).catch(() => {});
+        }
+
         await db
           .prepare(
             `UPDATE users SET
@@ -1112,11 +1377,16 @@ export async function runScheduledAutoCharge({
       } catch (err) {
         const errMsg = String(err?.message || err).slice(0, 200);
         const finalState = nextAttempts >= MAX_DAILY_AUTO_ATTEMPTS ? 'exhausted' : 'pending';
+        if (resv && finalState === 'exhausted') {
+          await cancelUserReservation({ db, uid: u.uid }).catch(() => {});
+        }
         await appendRun(db, {
           uid: u.uid,
-          triggerType: 'auto',
+          triggerType: resv ? 'reserve' : 'auto',
           result: 'error',
           message: errMsg,
+          devaddress: resv ? resv.devaddress : '',
+          port: resv ? resv.port : '',
         }).catch(() => {});
 
         await db

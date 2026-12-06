@@ -23,6 +23,12 @@ import {
 import {
   computeDetectionWindow,
   pickPowerOffRecord,
+  summarizeDevice,
+  fetchStationControllers,
+  computeNextAutoDay,
+  saveUserReservation,
+  cancelUserReservation,
+  getUserReservation,
   bindUserByLink,
   loginUserByPin,
   executeUserCharge,
@@ -872,4 +878,593 @@ test('withCronLease only releases its own lease token and never clobbers a newer
   assert.equal(await promiseB, 'B_done');
   const leaseRowAfterB = await db.prepare("SELECT v FROM meta WHERE k = 'cron_lease'").first();
   assert.equal(leaseRowAfterB.v, '0');
+});
+
+test('summarizeDevice exposes isWorkTime and fetchStationControllers accepts 6~14 digit devids', async () => {
+  const nightSummary = summarizeDevice(
+    {
+      devaddress: '50959128',
+      devdescript: '紫金港玉湖车棚',
+      workTime: '06:00-24:00',
+      isWorkTime: 0,
+      portSize: 12,
+      portstatur: '444444444444',
+      efee: 110,
+    },
+    '50959128'
+  );
+  assert.equal(nightSummary.isWorkTime, 0);
+  assert.equal(nightSummary.ports[0].code, '4');
+  assert.equal(nightSummary.ports[0].label, '离线');
+
+  const daySummary = summarizeDevice({ devaddress: '50959128', portstatur: '000000000000' }, '50959128');
+  assert.equal(daySummary.isWorkTime, 1);
+
+  const queriedIds = [];
+  const res = await fetchStationControllers({
+    devids: ['12345', '50959128', '12345678901234', '123456789012345', 'abc12345'],
+    fetchImpl: async (_url, init) => {
+      const body = new URLSearchParams(String(init.body));
+      const dev = body.get('devaddress');
+      queriedIds.push(dev);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: {
+            devaddress: dev,
+            devdescript: `桩#${dev}`,
+            isWorkTime: 0,
+            portSize: 12,
+            portstatur: '000044441111',
+          },
+        })
+      );
+    },
+  });
+  assert.deepEqual(queriedIds, ['50959128', '12345678901234']);
+  assert.equal(res.controllers.length, 2);
+  assert.equal(res.controllers[0].isWorkTime, 0);
+});
+
+test('computeNextAutoDay and reservation CRUD (save / get / expire / cancel / dashboard state)', async () => {
+  // 00:00 ~ 07:39 -> 今天；07:40 ~ 23:59 -> 明天
+  assert.equal(computeNextAutoDay(bjToTs(2026, 12, 6, 0, 12)), '20261206');
+  assert.equal(computeNextAutoDay(bjToTs(2026, 12, 6, 6, 5)), '20261206');
+  assert.equal(computeNextAutoDay(bjToTs(2026, 12, 6, 7, 39)), '20261206');
+  assert.equal(computeNextAutoDay(bjToTs(2026, 12, 6, 7, 40)), '20261207');
+  assert.equal(computeNextAutoDay(bjToTs(2026, 12, 6, 23, 45)), '20261207');
+
+  const db = createMockD1();
+  let deviceFetchMode = 'ok';
+
+  const fakeFetch = async (url, init) => {
+    const body = new URLSearchParams(String(init.body));
+    if (url.endsWith('/wxn/getUserInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: { employeeid: '500001', areaid: 6, nickname: '预约测试同学', readyaccountmoney: 900 },
+        })
+      );
+    }
+    if (url.endsWith('/wxn/getChargeLog')) {
+      return new Response(JSON.stringify({ success: true, obj: [] }));
+    }
+    if (url.endsWith('/wxn/getDeviceInfo')) {
+      if (deviceFetchMode === 'offline_err') {
+        throw new Error('network timeout');
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: {
+            devaddress: body.get('devaddress'),
+            devdescript: '紫金港白沙2号北侧',
+            portSize: 12,
+            portstatur: '000000000000',
+          },
+        })
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const bound = await bindUserByLink({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    rawLink: 'https://www.szlzxn.cn/wx/indexn.html?openId=openId_resv_crud_1234567890abcd&areaid=6&employeeId=500001',
+    pin: '123456',
+    fetchImpl: fakeFetch,
+  });
+  const userRow = await db.prepare('SELECT * FROM users WHERE uid = ?').bind(bound.uid).first();
+
+  // 参数校验
+  await assert.rejects(
+    () => saveUserReservation({ db, userRow, devaddress: '123', port: '3', fetchImpl: fakeFetch }),
+    /有效的充电桩设备号/
+  );
+  await assert.rejects(
+    () => saveUserReservation({ db, userRow, devaddress: '50959128', port: '0', fetchImpl: fakeFetch }),
+    /有效的插座编号/
+  );
+  await assert.rejects(
+    () => saveUserReservation({ db, userRow, devaddress: '50959128', port: '25', fetchImpl: fakeFetch }),
+    /有效的插座编号/
+  );
+  // 未传 deviceName 时查 getDeviceInfo 校验实际 portSize (12 口桩选 16 口应报错)
+  await assert.rejects(
+    () => saveUserReservation({ db, userRow, devaddress: '50959128', port: '16', fetchImpl: fakeFetch }),
+    /超出设备范围/
+  );
+
+  // 未传 deviceName 且设备查询正常 -> 自动补齐设备名
+  const nightNow = bjToTs(2026, 12, 6, 23, 20);
+  const resv1 = await saveUserReservation({
+    db,
+    userRow,
+    devaddress: '50959128',
+    port: '05',
+    amountMode: '200',
+    nowMs: nightNow,
+    fetchImpl: fakeFetch,
+  });
+  assert.deepEqual(resv1, {
+    targetDay: '20261207',
+    devaddress: '50959128',
+    deviceName: '紫金港白沙2号北侧',
+    port: '5',
+    amountMode: '200',
+    createdAt: nightNow,
+  });
+
+  // 未传 deviceName 且网络异常 -> 回退为「设备 50959128」不阻断预约
+  deviceFetchMode = 'offline_err';
+  const resvFallback = await saveUserReservation({
+    db,
+    userRow,
+    devaddress: '50959128',
+    port: 8,
+    nowMs: nightNow,
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(resvFallback.deviceName, '设备 50959128');
+  assert.equal(resvFallback.port, '8');
+  assert.equal(resvFallback.amountMode, 'all');
+
+  // 目标日当天读取有效；跨过目标日后自动过期并从 meta 删除
+  const gotOnTargetDay = await getUserReservation({
+    db,
+    uid: userRow.uid,
+    nowMs: bjToTs(2026, 12, 7, 6, 0),
+  });
+  assert.equal(gotOnTargetDay?.port, '8');
+
+  const expiredNextDay = await getUserReservation({
+    db,
+    uid: userRow.uid,
+    nowMs: bjToTs(2026, 12, 8, 8, 0),
+  });
+  assert.equal(expiredNextDay, null);
+  const rawMetaAfterExpire = await db.prepare('SELECT v FROM meta WHERE k = ?').bind(`reserve:${userRow.uid}`).first();
+  assert.equal(rawMetaAfterExpire, null);
+
+  // buildUserDashboardState 顶层包含 reservation，取消后为 null
+  deviceFetchMode = 'ok';
+  await saveUserReservation({
+    db,
+    userRow,
+    devaddress: '50959128',
+    port: '3',
+    deviceName: '紫金港玉湖',
+    nowMs: Date.now(),
+    fetchImpl: fakeFetch,
+  });
+  const dashWithResv = await buildUserDashboardState({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(dashWithResv.reservation?.devaddress, '50959128');
+  assert.equal(dashWithResv.reservation?.port, '3');
+
+  assert.equal(await cancelUserReservation({ db, uid: userRow.uid }), null);
+  const dashAfterCancel = await buildUserDashboardState({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(dashAfterCancel.reservation, null);
+});
+
+test('executeUserCharge returns canReserve+target on offline port 4 and 设备无响应, and clears reservation on manual success', async () => {
+  const db = createMockD1();
+  let portStatusStr = '444444444444';
+  let beginMode = 'no_response'; // 'no_response' | 'ok' | 'fatal'
+  let activeOrder = null;
+
+  const fakeFetch = async (url, init) => {
+    const body = new URLSearchParams(String(init.body));
+    if (url.endsWith('/wxn/getUserInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: { employeeid: '600001', areaid: 6, nickname: '夜充同学', readyaccountmoney: 660 },
+        })
+      );
+    }
+    if (url.endsWith('/wxn/getChargeLog')) {
+      return new Response(JSON.stringify({ success: true, obj: [] }));
+    }
+    if (url.endsWith('/wxn/isChargeing')) {
+      return new Response(JSON.stringify({ success: true, obj: activeOrder }));
+    }
+    if (url.endsWith('/wxn/getDeviceInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: {
+            devaddress: body.get('devaddress'),
+            devdescript: '紫金港玉湖车棚',
+            isWorkTime: 0,
+            portSize: 12,
+            portstatur: portStatusStr,
+          },
+        })
+      );
+    }
+    if (url.endsWith('/wxn/beginCharge')) {
+      if (!body.has('msgflag')) {
+        return new Response(JSON.stringify({ success: true, obj: 'MSG_NIGHT_1' }));
+      }
+      if (beginMode === 'no_response') {
+        return new Response(JSON.stringify({ success: false, msg: '设备无响应' }));
+      }
+      if (beginMode === 'fatal') {
+        return new Response(JSON.stringify({ success: false, msg: '插座故障' }));
+      }
+      return new Response(JSON.stringify({ success: true, msg: '成功' }));
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const bound = await bindUserByLink({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    rawLink: 'https://www.szlzxn.cn/wx/indexn.html?openId=openId_night_fallback_1234567890&areaid=6&employeeId=600001',
+    pin: '123456',
+    fetchImpl: fakeFetch,
+  });
+  const userRow = await db.prepare('SELECT * FROM users WHERE uid = ?').bind(bound.uid).first();
+
+  // 1) 交互式点选离线口（code='4'）-> 立即返回 canReserve: true + target
+  const offlineRes = await executeUserCharge({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    triggerType: 'direct',
+    directTarget: { devaddress: '50959128', port: '03' },
+    amountModeOverride: '200',
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(offlineRes.ok, false);
+  assert.equal(offlineRes.result, 'error');
+  assert.equal(offlineRes.canReserve, true);
+  assert.match(offlineRes.message, /离线/);
+  assert.deepEqual(offlineRes.target, {
+    devaddress: '50959128',
+    deviceName: '紫金港玉湖车棚',
+    port: '3',
+    amountMode: '200',
+  });
+
+  // 对比：reserve/auto 定时调度遇到 code='4' 仍返回 port_busy 以便后续 5 分钟重试
+  const autoOfflineRes = await executeUserCharge({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    triggerType: 'reserve',
+    directTarget: { devaddress: '50959128', port: '3' },
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(autoOfflineRes.ok, false);
+  assert.equal(autoOfflineRes.result, 'port_busy');
+  assert.equal(autoOfflineRes.canReserve, undefined);
+
+  // 2) 端口表面空闲（code='0'），但拉闸断电导致 beginCharge 报「设备无响应」-> 返回 canReserve: true + target
+  portStatusStr = '000000000000';
+  beginMode = 'no_response';
+  const noRespRes = await executeUserCharge({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    triggerType: 'direct',
+    directTarget: { devaddress: '50959128', port: '6' },
+    amountModeOverride: 'all',
+    maxConfirmAttempts: 2,
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(noRespRes.ok, false);
+  assert.equal(noRespRes.result, 'error');
+  assert.equal(noRespRes.canReserve, true);
+  assert.deepEqual(noRespRes.target, {
+    devaddress: '50959128',
+    deviceName: '紫金港玉湖车棚',
+    port: '6',
+    amountMode: 'all',
+  });
+
+  // 非「设备无响应」错误不应提示 canReserve
+  beginMode = 'fatal';
+  const fatalRes = await executeUserCharge({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    triggerType: 'direct',
+    directTarget: { devaddress: '50959128', port: '6' },
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(fatalRes.ok, false);
+  assert.equal(fatalRes.canReserve, undefined);
+
+  // 3) 用户先保存了预约，随后手动重试成功通电 -> 自动清除 meta 中的预约，防止 06:05 重复扣费
+  await saveUserReservation({
+    db,
+    userRow,
+    devaddress: '50959128',
+    port: '6',
+    deviceName: '紫金港玉湖车棚',
+    nowMs: bjToTs(2026, 12, 6, 23, 50),
+    fetchImpl: fakeFetch,
+  });
+  assert.ok(await getUserReservation({ db, uid: userRow.uid, nowMs: bjToTs(2026, 12, 6, 23, 51) }));
+
+  beginMode = 'ok';
+  const manualOk = await executeUserCharge({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    triggerType: 'direct',
+    directTarget: { devaddress: '50959128', port: '6' },
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(manualOk.ok, true);
+  assert.equal(manualOk.result, 'success');
+  assert.equal(
+    await getUserReservation({ db, uid: userRow.uid, nowMs: bjToTs(2026, 12, 6, 23, 52) }),
+    null,
+    'manual charge success must clear pending reservation'
+  );
+
+  // 4) triggerType === 'reserve' 执行前若检测到已有在充订单 -> 直接返回 already 不下重单
+  activeOrder = { devaddress: '50959128', devport: '06' };
+  const reserveAlready = await executeUserCharge({
+    db,
+    userRow,
+    masterKey: TEST_MASTER_KEY,
+    triggerType: 'reserve',
+    directTarget: { devaddress: '50959128', port: '6' },
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(reserveAlready.ok, true);
+  assert.equal(reserveAlready.result, 'already');
+});
+
+test('runScheduledAutoCharge executes one-time reservation for auto_enabled=0 and after earlier no_record, then deletes it', async () => {
+  const db = createMockD1();
+  const chargeOrders = [];
+
+  const fakeFetch = async (url, init) => {
+    const body = new URLSearchParams(String(init.body));
+    if (url.endsWith('/wxn/getUserInfo')) {
+      const oid = body.get('openId');
+      if (oid.includes('user_off')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            obj: { employeeid: '700001', areaid: 6, nickname: '关闭自动的同学', readyaccountmoney: 800 },
+          })
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: { employeeid: '700002', areaid: 6, nickname: '晨起补约同学', readyaccountmoney: 900 },
+        })
+      );
+    }
+    if (url.endsWith('/wxn/getChargeLog')) {
+      return new Response(JSON.stringify({ success: true, obj: [] }));
+    }
+    if (url.endsWith('/wxn/isChargeing')) {
+      return new Response(JSON.stringify({ success: true, obj: null }));
+    }
+    if (url.endsWith('/wxn/getDeviceInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: {
+            devaddress: body.get('devaddress'),
+            devdescript: '紫金港丹阳车棚',
+            portSize: 12,
+            portstatur: '000000000000',
+            measure: 1,
+          },
+        })
+      );
+    }
+    if (url.endsWith('/wxn/beginCharge')) {
+      if (!body.has('msgflag')) {
+        return new Response(JSON.stringify({ success: true, obj: 'MSG_RESV_OK' }));
+      }
+      chargeOrders.push(Object.fromEntries(body.entries()));
+      return new Response(JSON.stringify({ success: true, msg: '充电成功' }));
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  // 用户 1：auto_enabled = 0（关闭了日常自动续充），昨晚 23:30 预约了 50959128 的 4 号口（2 元档）
+  const uOff = await bindUserByLink({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    rawLink: 'https://www.szlzxn.cn/wx/indexn.html?openId=openId_user_off_1234567890abcd&areaid=6&employeeId=700001',
+    pin: '111111',
+    fetchImpl: fakeFetch,
+  });
+  await db.prepare('UPDATE users SET auto_enabled = 0 WHERE uid = ?').bind(uOff.uid).run();
+  const rowOff = await db.prepare('SELECT * FROM users WHERE uid = ?').bind(uOff.uid).first();
+
+  await saveUserReservation({
+    db,
+    userRow: rowOff,
+    devaddress: '50959128',
+    port: '4',
+    amountMode: '200',
+    deviceName: '紫金港丹阳车棚',
+    nowMs: bjToTs(2026, 12, 6, 23, 30), // targetDay = 20261207
+    fetchImpl: fakeFetch,
+  });
+
+  // 用户 2：auto_enabled = 1，今早 06:05 先跑出 no_record，随后 06:07 临时提交今日预约
+  const uMorning = await bindUserByLink({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    rawLink: 'https://www.szlzxn.cn/wx/indexn.html?openId=openId_user_morn_1234567890abcd&areaid=6&employeeId=700002',
+    pin: '222222',
+    fetchImpl: fakeFetch,
+  });
+
+  // 顺带放一条过期的陈旧预约，验证 Cron 启动时自动清理
+  await db
+    .prepare('INSERT INTO meta (k, v) VALUES (?, ?)')
+    .bind('reserve:u_stale_old', JSON.stringify({ targetDay: '20261201', devaddress: '50959128', port: '1' }))
+    .run();
+
+  // 06:05 第一轮 Cron：uOff 执行预约成功（2元 -> money=7, yuan7=2）；uMorning 无记录置为 done
+  const cron0605 = await runScheduledAutoCharge({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    nowMs: bjToTs(2026, 12, 7, 6, 5),
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(cron0605.processed, 2);
+  assert.equal(chargeOrders.length, 1);
+  assert.equal(chargeOrders[0].devaddress, '50959128');
+  assert.equal(chargeOrders[0].port, '4');
+  assert.equal(chargeOrders[0].money, '7');
+  assert.equal(chargeOrders[0].yuan7, '2');
+
+  // 验证过期预约与已成功执行的 uOff 预约均已从 meta 删除
+  assert.equal(await db.prepare("SELECT v FROM meta WHERE k = 'reserve:u_stale_old'").first(), null);
+  assert.equal(await getUserReservation({ db, uid: uOff.uid, nowMs: bjToTs(2026, 12, 7, 6, 6) }), null);
+
+  const uOffRun = await db.prepare('SELECT trigger_type, result FROM runs WHERE uid = ?').bind(uOff.uid).first();
+  assert.equal(uOffRun.trigger_type, 'reserve');
+  assert.equal(uOffRun.result, 'success');
+
+  // 06:07：uMorning（刚才 06:05 已是 no_record + done）在凌晨窗口内新增预约 9 号口
+  const rowMorningAfter0605 = await db.prepare('SELECT * FROM users WHERE uid = ?').bind(uMorning.uid).first();
+  assert.equal(rowMorningAfter0605.sched_state, 'done');
+  const mornResv = await saveUserReservation({
+    db,
+    userRow: rowMorningAfter0605,
+    devaddress: '50959128',
+    port: '9',
+    amountMode: 'all',
+    deviceName: '紫金港丹阳车棚',
+    nowMs: bjToTs(2026, 12, 7, 6, 7),
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(mornResv.targetDay, '20261207');
+
+  // 06:10 第二轮 Cron：uOff 绝不重复执行；uMorning 因 sched_state 重置为 pending 而顺利执行预约并清理
+  const cron0610 = await runScheduledAutoCharge({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    nowMs: bjToTs(2026, 12, 7, 6, 10),
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(cron0610.processed, 1);
+  assert.equal(chargeOrders.length, 2);
+  assert.equal(chargeOrders[1].port, '9');
+  assert.equal(await getUserReservation({ db, uid: uMorning.uid, nowMs: bjToTs(2026, 12, 7, 6, 11) }), null);
+
+  // 06:15 第三轮 Cron：两人均已完成且预约均已清空，0 人被处理
+  const cron0615 = await runScheduledAutoCharge({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    nowMs: bjToTs(2026, 12, 7, 6, 15),
+    fetchImpl: fakeFetch,
+    sleepImpl: async () => {},
+  });
+  assert.equal(cron0615.processed, 0);
+  assert.equal(chargeOrders.length, 2);
+
+  // 补充校验：若预约桩口持续离线/占用，前 8 次保持预约待重试；第 9 次（exhausted）自动清除预约
+  let offlinePortMode = false;
+  const retryFetch = async (url, init) => {
+    if (offlinePortMode && url.endsWith('/wxn/getDeviceInfo')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          obj: { devaddress: '50959128', devdescript: '离线车棚', portSize: 12, portstatur: '444444444444' },
+        })
+      );
+    }
+    return fakeFetch(url, init);
+  };
+  offlinePortMode = true;
+
+  const rowOffNextDay = await db.prepare('SELECT * FROM users WHERE uid = ?').bind(uOff.uid).first();
+  await saveUserReservation({
+    db,
+    userRow: rowOffNextDay,
+    devaddress: '50959128',
+    port: '2',
+    deviceName: '离线车棚',
+    nowMs: bjToTs(2026, 12, 7, 23, 0), // targetDay = 20261208
+    fetchImpl: retryFetch,
+  });
+
+  // 第 1 次尝试（port_busy -> pending）：预约必须保留给 5 分钟后继续重试
+  await runScheduledAutoCharge({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    nowMs: bjToTs(2026, 12, 8, 6, 5),
+    fetchImpl: retryFetch,
+    sleepImpl: async () => {},
+  });
+  assert.ok(
+    await getUserReservation({ db, uid: uOff.uid, nowMs: bjToTs(2026, 12, 8, 6, 6) }),
+    'reservation stays active while pending retries remain'
+  );
+
+  // 模拟已重试 8 次，第 9 次触发 exhausted -> 预约自动销毁
+  await db
+    .prepare("UPDATE users SET sched_day = '20261208', sched_state = 'pending', sched_attempts = 8, last_attempt_at = 0 WHERE uid = ?")
+    .bind(uOff.uid)
+    .run();
+  await runScheduledAutoCharge({
+    db,
+    masterKey: TEST_MASTER_KEY,
+    nowMs: bjToTs(2026, 12, 8, 7, 45),
+    fetchImpl: retryFetch,
+    sleepImpl: async () => {},
+  });
+  const exhaustedRow = await db.prepare('SELECT sched_state FROM users WHERE uid = ?').bind(uOff.uid).first();
+  assert.equal(exhaustedRow.sched_state, 'exhausted');
+  assert.equal(
+    await getUserReservation({ db, uid: uOff.uid, nowMs: bjToTs(2026, 12, 8, 7, 46) }),
+    null,
+    'reservation must be deleted once daily attempts are exhausted'
+  );
 });
