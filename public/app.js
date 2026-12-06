@@ -13,7 +13,9 @@
   let activeZjuFilter = 'all';
   let searchQuery = '';
   let inspectedStation = null;
-  let selectedSocket = null; // { devaddress, deviceName, port }
+  let highlightedDev = '';
+  let selectedSocket = null; // { devaddress, deviceName, port, isOffline }
+  let fallbackReserveTarget = null; // { devaddress, deviceName, port, amountMode }
 
   let amapInstance = null;
   let amapMarkers = [];
@@ -32,11 +34,28 @@
 
   const TRIGGER_LABELS = {
     auto: '06:05 自动',
+    reserve: '06:05 预约',
     direct: '点选插座',
     manual: '手动续充',
     force: '强制原口',
     detect: '仅检测',
   };
+
+  function formatAmountLabel(amt) {
+    if (amt === '100') return '1 元';
+    if (amt === '200') return '2 元';
+    return '按余额充满';
+  }
+
+  function extractDevAddress(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const paramMatch = s.match(/devaddress=(\d{6,14})/i) || s.match(/devid=(\d{6,14})/i);
+    if (paramMatch) return paramMatch[1];
+    if (/^\d{6,14}$/.test(s)) return s;
+    const numMatch = s.match(/\b(\d{6,14})\b/) || s.match(/(?:^|\D)(\d{6,14})(?!\d)/);
+    return numMatch ? numMatch[1] : '';
+  }
 
   function escapeHtml(s) {
     return String(s || '')
@@ -187,12 +206,32 @@
       $('sched-sub').textContent = scheduler.cronScheduleDesc;
     }
 
-    // 上次使用的充电桩快捷透视按钮
+    // 06:05 来电自动充单次预约状态卡与 HUD 徽标
+    const resv = st.reservation || null;
+    if (resv) {
+      const portPad = String(resv.port).padStart(2, '0');
+      const cleanDay = String(resv.targetDay || '').replace(/-/g, '');
+      const dayLabel =
+        cleanDay.length >= 8 ? `${cleanDay.slice(4, 6)}-${cleanDay.slice(6, 8)}` : String(resv.targetDay || '');
+      $('reserve-title').textContent = `${resv.deviceName}（#${resv.devaddress}）· ${portPad} 号口`;
+      $('reserve-sub').textContent = `${formatAmountLabel(resv.amountMode)} · ${dayLabel} 06:05 自动通电`;
+      $('reserve-panel').hidden = false;
+      if (!scheduler.succeededToday) {
+        $('hud-status').textContent = `已预约 06:05 · #${resv.port}口`;
+      }
+    } else {
+      $('reserve-panel').hidden = true;
+    }
+
+    // 上次使用的充电桩快捷透视按钮 & 桩号直查栏常用桩快捷胶囊
     if (device && device.address) {
       $('my-last-summary').textContent = `${device.name} · ${myPort ? myPort + ' 号物理口' : '点击查看插座'}（空闲 ${device.free}/${device.portSize}）`;
       $('btn-jump-my-station').hidden = false;
+      $('btn-quick-dev').textContent = `常用桩 #${device.address}${device.name ? ` · ${device.name}` : ''}`;
+      $('quick-dev-row').hidden = false;
     } else {
       $('btn-jump-my-station').hidden = true;
+      $('quick-dev-row').hidden = true;
     }
 
     // 规则与金额
@@ -445,8 +484,39 @@
   }
 
   /* ==================== 单站深入透视：每台主控器单口状态 & 直接点选充电 ==================== */
-  async function openStationInspector(station) {
+  async function lookupDeviceByCode(rawInput) {
+    const devId = extractDevAddress(rawInput);
+    if (!devId) {
+      $('devid-err').textContent = '请输入 6～14 位充电桩号（如 50959128）或粘贴扫码链接';
+      $('devid-err').hidden = false;
+      $('devid-input').focus?.();
+      return;
+    }
+    $('devid-err').textContent = '';
+    $('devid-err').hidden = true;
+
+    const matched = zjuData?.stations?.find((s) => s.devids && s.devids.includes(devId));
+    if (matched) {
+      await openStationInspector(matched, { highlightDev: devId });
+    } else {
+      await openStationInspector({
+        id: 'dev-' + devId,
+        name: '尼普顿设备 #' + devId,
+        campus: '桩号直查',
+        provider: 'neptune',
+        live: true,
+        free: 0,
+        total: 12,
+        devids: [devId],
+        lat: null,
+        lon: null,
+      });
+    }
+  }
+
+  async function openStationInspector(station, options = {}) {
     inspectedStation = station;
+    highlightedDev = options.highlightDev ? String(options.highlightDev) : '';
     selectedSocket = null;
     $('socket-action-box').hidden = true;
 
@@ -471,11 +541,12 @@
     }
 
     renderAmapMarkers(getCampusStations(), { fit: false });
-    await loadStationSockets(station);
+    await loadStationSockets(station, { highlightDev: highlightedDev });
   }
 
   function closeStationInspector({ renderMap = true } = {}) {
     inspectedStation = null;
+    highlightedDev = '';
     selectedSocket = null;
     $('station-inspector').hidden = true;
     $('stations-overview').hidden = false;
@@ -484,9 +555,10 @@
     }
   }
 
-  async function loadStationSockets(station) {
+  async function loadStationSockets(station, options = {}) {
     const stack = $('controllers-stack');
     const reloadBtn = $('btn-reload-ports');
+    const targetDev = options.highlightDev || highlightedDev || '';
 
     if (station.provider !== 'neptune' || !station.devids || !station.devids.length) {
       stack.innerHTML = `<div class="empty-state">该站点服务商为「${escapeHtml(station.provider || '其他')}」，暂不支持单口在线下单，可点击右上角「高德导航」前往现场扫码。</div>`;
@@ -500,6 +572,11 @@
       const { data } = await api(`/api/station/ports?devids=${encodeURIComponent(station.devids.join(','))}`);
       if (!data.ok) throw new Error(data.error || '查询插座失败');
 
+      if (station.campus === '桩号直查' && data.controllers?.[0]?.ok && data.controllers[0].name) {
+        station.name = data.controllers[0].name;
+        $('insp-name').textContent = data.controllers[0].name;
+      }
+
       // 用尼普顿实时直连汇总更新顶部空闲数字（比第三方缓存更准！）
       if (data.totals && data.totals.total > 0) {
         $('insp-free').textContent = String(data.totals.free);
@@ -509,10 +586,15 @@
       const myDev = String(currentState?.device?.address || '');
       const myPort = Number(currentState?.myPort || 0);
 
-      stack.innerHTML = data.controllers
+      const orderedControllers = targetDev
+        ? [...data.controllers].sort((a, b) => Number(b.address === targetDev) - Number(a.address === targetDev))
+        : data.controllers;
+
+      stack.innerHTML = orderedControllers
         .map((c, idx) => {
+          const isHighlighted = targetDev && c.address === targetDev;
           if (!c.ok) {
-            return `<div class="ctrl-card">
+            return `<div class="ctrl-card ${isHighlighted ? 'is-highlighted' : ''}">
               <div class="ctrl-head">
                 <strong>主控器 #${idx + 1} <code>${escapeHtml(c.address)}</code></strong>
                 <span class="ctrl-free-pill none">离线</span>
@@ -520,27 +602,39 @@
             </div>`;
           }
 
+          const nightTag =
+            c.isWorkTime === 0
+              ? '<span class="ctrl-night-tag">夜间暂停时段 · 可直连强开或预约</span>'
+              : '';
+
           const tiles = c.ports
             .map((p) => {
               const isMine = c.address === myDev && p.port === myPort;
-              const isFree = p.key === 'free';
-              return `<button type="button" class="socket-tile ${p.key} ${isMine ? 'is-mine' : ''}"
+              const isOffline = String(p.code) === '4';
+              const isFree = p.key === 'free' || String(p.code) === '0';
+              const canSelect = isFree || isOffline;
+              const tileCls = isOffline ? 'offline' : p.key;
+              return `<button type="button" class="socket-tile ${tileCls} ${isMine ? 'is-mine' : ''}"
                 data-dev="${escapeHtml(c.address)}"
                 data-devname="${escapeHtml(c.name)}"
                 data-port="${p.port}"
-                data-free="${isFree ? '1' : '0'}"
-                ${isFree ? '' : 'disabled'}>
+                data-offline="${isOffline ? '1' : '0'}"
+                data-free="${canSelect ? '1' : '0'}"
+                ${canSelect ? '' : 'disabled'}>
                 <b>${String(p.port).padStart(2, '0')}</b>
                 <span>${escapeHtml(p.label)}</span>
               </button>`;
             })
             .join('');
 
-          return `<div class="ctrl-card">
+          return `<div class="ctrl-card ${isHighlighted ? 'is-highlighted' : ''}">
             <div class="ctrl-head">
-              <div>
-                <strong>${escapeHtml(c.name || `主控器 #${idx + 1}`)}</strong>
-                <code>#${escapeHtml(c.address)}</code>
+              <div class="ctrl-title-group">
+                <div>
+                  <strong>${escapeHtml(c.name || `主控器 #${idx + 1}`)}</strong>
+                  <code>#${escapeHtml(c.address)}</code>
+                </div>
+                ${nightTag}
               </div>
               <span class="ctrl-free-pill ${c.free > 0 ? '' : 'none'}">空 ${c.free}/${c.portSize}</span>
             </div>
@@ -549,7 +643,7 @@
         })
         .join('');
 
-      stack.querySelectorAll('.socket-tile.free').forEach((tile) => {
+      stack.querySelectorAll('.socket-tile.free, .socket-tile.offline').forEach((tile) => {
         tile.addEventListener('click', () => {
           stack.querySelectorAll('.socket-tile.is-selected').forEach((el) => el.classList.remove('is-selected'));
           tile.classList.add('is-selected');
@@ -557,7 +651,11 @@
             devaddress: tile.dataset.dev,
             deviceName: tile.dataset.devname,
             port: tile.dataset.port,
+            isOffline: tile.dataset.offline === '1',
           };
+          $('sel-socket-eyebrow').textContent = selectedSocket.isOffline
+            ? '已锁定离线插座（夜间可强开或预约 06:05）'
+            : '已锁定空闲物理插座';
           $('sel-socket-title').textContent = `${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${String(selectedSocket.port).padStart(2, '0')} 号口`;
           $('copy-dev-label').textContent = '复制设备号';
           $('socket-action-box').hidden = false;
@@ -607,6 +705,89 @@
     verdict.className = `verdict ${meta.cls}`;
     verdict.textContent = res.message || (res.ok ? '操作完成' : '执行失败');
     verdict.hidden = false;
+
+    if (!res.ok && res.canReserve && res.target) {
+      fallbackReserveTarget = res.target;
+      const portPad = String(res.target.port).padStart(2, '0');
+      $('btn-fallback-reserve').textContent = `转为 06:05 来电自动充（锁定 #${res.target.devaddress} · ${portPad} 号口，仅当日一次）`;
+      $('btn-fallback-reserve').hidden = false;
+      $('verdict-actions').hidden = false;
+    } else {
+      fallbackReserveTarget = null;
+      $('btn-fallback-reserve').hidden = true;
+      $('verdict-actions').hidden = true;
+    }
+  }
+
+  async function submitReservation(target) {
+    if (!target || !target.devaddress || !target.port || busy) return;
+    busy = true;
+    switchDockTab('charge');
+
+    const fallbackBtn = $('btn-fallback-reserve');
+    const directResvBtn = $('btn-reserve-direct');
+    fallbackBtn.disabled = true;
+    directResvBtn.disabled = true;
+
+    try {
+      const { data } = await api('/api/reserve', {
+        method: 'POST',
+        body: {
+          devaddress: target.devaddress,
+          port: target.port,
+          amountMode: target.amountMode || 'all',
+          deviceName: target.deviceName || '',
+        },
+      });
+      if (!data.ok) throw new Error(data.error || '预约失败');
+
+      fallbackReserveTarget = null;
+      fallbackBtn.hidden = true;
+      $('verdict-actions').hidden = true;
+
+      const resolvedName = target.deviceName || data.reservation?.deviceName || `设备 ${target.devaddress}`;
+      const resolvedPort = target.port || data.reservation?.port;
+      const verdict = $('verdict');
+      verdict.className = 'verdict ok';
+      verdict.textContent = `已锁定 ${resolvedName} · ${resolvedPort} 号口！06:05 恢复供电后将自动为你启动充电（仅生效一次）`;
+      verdict.hidden = false;
+
+      await refreshAll();
+    } catch (err) {
+      const verdict = $('verdict');
+      verdict.className = 'verdict err';
+      verdict.textContent = err.message || '预约失败';
+      verdict.hidden = false;
+    } finally {
+      busy = false;
+      fallbackBtn.disabled = false;
+      directResvBtn.disabled = false;
+    }
+  }
+
+  async function cancelReservation() {
+    if (busy) return;
+    busy = true;
+    const cancelBtn = $('btn-cancel-reserve');
+    cancelBtn.disabled = true;
+    try {
+      const { data } = await api('/api/reserve', { method: 'DELETE' });
+      if (!data.ok) throw new Error(data.error || '取消预约失败');
+      $('reserve-panel').hidden = true;
+      const verdict = $('verdict');
+      verdict.className = 'verdict warn';
+      verdict.textContent = '已取消 06:05 来电自动充预约';
+      verdict.hidden = false;
+      await refreshAll();
+    } catch (err) {
+      const verdict = $('verdict');
+      verdict.className = 'verdict err';
+      verdict.textContent = err.message || '取消预约失败';
+      verdict.hidden = false;
+    } finally {
+      busy = false;
+      cancelBtn.disabled = false;
+    }
   }
 
   async function runAction({ dryRun = false, force = false, direct = null, amountMode = null }) {
@@ -615,10 +796,16 @@
     $('btn-charge').disabled = true;
     $('btn-detect').disabled = true;
     $('btn-force').disabled = true;
+    $('btn-pick-socket').disabled = true;
     $('btn-direct-charge').disabled = true;
+    $('btn-reserve-direct').disabled = true;
 
     // 若从点选插座触发，自动切到续充面板查看实时握手进度
     switchDockTab('charge');
+
+    fallbackReserveTarget = null;
+    $('btn-fallback-reserve').hidden = true;
+    $('verdict-actions').hidden = true;
 
     const verdict = $('verdict');
     verdict.className = 'verdict warn';
@@ -641,7 +828,7 @@
       renderExecutionFeedback(data);
       if (!dryRun) {
         await refreshAll();
-        if (inspectedStation) loadStationSockets(inspectedStation);
+        if (inspectedStation) loadStationSockets(inspectedStation, { highlightDev: highlightedDev });
       }
     } catch (err) {
       renderExecutionFeedback({ ok: false, result: 'error', message: err.message, steps: [] });
@@ -650,7 +837,9 @@
       $('btn-charge').disabled = false;
       $('btn-detect').disabled = false;
       $('btn-force').disabled = false;
+      $('btn-pick-socket').disabled = false;
       $('btn-direct-charge').disabled = false;
+      $('btn-reserve-direct').disabled = false;
     }
   }
 
@@ -769,11 +958,38 @@
     });
     $('btn-refresh').addEventListener('click', refreshAll);
 
-    // 点位搜索、筛选与单站插座透视
+    // 点位搜索、8位桩号直查、筛选与单站插座透视
     $('station-search').addEventListener('input', (e) => {
       searchQuery = e.target.value || '';
       renderZjuList();
     });
+    $('station-search').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const val = String($('station-search').value || '').trim();
+        if (/^\d{6,14}$/.test(val)) {
+          e.preventDefault();
+          lookupDeviceByCode(val);
+        }
+      }
+    });
+
+    $('devid-input').addEventListener('input', () => {
+      $('devid-err').hidden = true;
+    });
+    $('devid-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        lookupDeviceByCode($('devid-input').value);
+      }
+    });
+    $('btn-lookup-dev').addEventListener('click', () => {
+      lookupDeviceByCode($('devid-input').value);
+    });
+    $('btn-quick-dev').addEventListener('click', () => {
+      const myDev = String(currentState?.device?.address || '');
+      if (myDev) lookupDeviceByCode(myDev);
+    });
+
     document.querySelectorAll('#zju-filter .pill-chip').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeZjuFilter = btn.dataset.f;
@@ -786,7 +1002,7 @@
 
     $('btn-back-list').addEventListener('click', () => closeStationInspector());
     $('btn-reload-ports').addEventListener('click', () => {
-      if (inspectedStation) loadStationSockets(inspectedStation);
+      if (inspectedStation) loadStationSockets(inspectedStation, { highlightDev: highlightedDev });
     });
 
     // 点选空闲插座后的金额切换、复制设备号、直接启动充电
@@ -815,6 +1031,22 @@
         '确认在此插座启动充电？',
         `即将向「${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${selectedSocket.port} 号物理口」下发「${amtLabel}」充电指令。请确认你的电瓶车充电器已插好在该号插座上！`,
         () => runAction({ dryRun: false, direct: selectedSocket, amountMode: amt })
+      );
+    });
+    $('btn-reserve-direct').addEventListener('click', () => {
+      if (!selectedSocket) return;
+      const amt = document.querySelector('#direct-amount-seg .seg-item.is-active')?.dataset.amt || 'all';
+      const amtLabel = amt === '100' ? '1 元试充' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';
+      openConfirm(
+        '确认预约 06:05 来电自动充？',
+        `将锁定「${selectedSocket.deviceName}（#${selectedSocket.devaddress}）· ${selectedSocket.port} 号物理口」，在 06:05 桩体恢复供电后自动以「${amtLabel}」启动充电（仅生效一次）。请确认你的充电器已插好在该口！`,
+        () =>
+          submitReservation({
+            devaddress: selectedSocket.devaddress,
+            deviceName: selectedSocket.deviceName,
+            port: selectedSocket.port,
+            amountMode: amt,
+          })
       );
     });
 
@@ -851,6 +1083,20 @@
     });
 
     $('btn-detect').addEventListener('click', () => runAction({ dryRun: true }));
+    $('btn-pick-socket').addEventListener('click', () => {
+      closeStationInspector({ renderMap: false });
+      switchDockTab('stations');
+      $('devid-err').hidden = true;
+      $('devid-input').focus?.();
+    });
+    $('btn-fallback-reserve').addEventListener('click', () => {
+      if (fallbackReserveTarget) {
+        submitReservation({ ...fallbackReserveTarget });
+      }
+    });
+    $('btn-cancel-reserve').addEventListener('click', () => {
+      cancelReservation();
+    });
     $('btn-charge').addEventListener('click', () => {
       const amt = document.querySelector('#amount-seg .seg-item.is-active')?.dataset.amount || 'all';
       const amtDesc = amt === '100' ? '1 元试充' : amt === '200' ? '2 元' : '按余额充满（最长 8 小时）';

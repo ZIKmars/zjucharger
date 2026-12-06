@@ -11,12 +11,17 @@ const INITIAL_HIDDEN_IDS = new Set([
   'login-form',
   'app',
   'alert-banner',
+  'quick-dev-row',
+  'devid-err',
   'station-inspector',
   'socket-action-box',
   'view-charge',
+  'reserve-panel',
   'btn-jump-my-station',
   'stepper',
   'verdict',
+  'verdict-actions',
+  'btn-fallback-reserve',
   'view-logs',
   'bills-list',
   'confirm-modal',
@@ -64,10 +69,34 @@ function createClassList(initial = []) {
 function createStubElement(id = '', initialClasses = []) {
   const listeners = new Map();
   const classList = createClassList(initialClasses);
+  let htmlValue = '';
+  let parsedTiles = [];
+
   return {
     id,
     textContent: '',
-    innerHTML: '',
+    get innerHTML() {
+      return htmlValue;
+    },
+    set innerHTML(val) {
+      htmlValue = String(val || '');
+      parsedTiles = [];
+      if (id === 'controllers-stack') {
+        const btnRegex = /<button\b([^>]*)>/g;
+        let m;
+        while ((m = btnRegex.exec(htmlValue)) !== null) {
+          const attrs = m[1];
+          const clsMatch = attrs.match(/class="([^"]*)"/);
+          const classes = clsMatch ? clsMatch[1].trim().split(/\s+/).filter(Boolean) : [];
+          const tile = createStubElement('', classes);
+          tile.disabled = /\bdisabled\b/.test(attrs);
+          for (const dm of attrs.matchAll(/data-([a-z0-9_-]+)="([^"]*)"/gi)) {
+            tile.dataset[dm[1]] = dm[2];
+          }
+          parsedTiles.push(tile);
+        }
+      }
+    },
     value: '',
     href: '',
     src: '',
@@ -96,12 +125,22 @@ function createStubElement(id = '', initialClasses = []) {
         await fn({ preventDefault() {}, target: this, ...event });
       }
     },
-    querySelectorAll() {
+    querySelectorAll(sel) {
+      if (id === 'controllers-stack' && parsedTiles.length) {
+        if (sel === '.socket-tile.free, .socket-tile.offline') {
+          return parsedTiles.filter((t) => t.classList.contains('free') || t.classList.contains('offline'));
+        }
+        if (sel === '.socket-tile.is-selected') {
+          return parsedTiles.filter((t) => t.classList.contains('is-selected'));
+        }
+        return parsedTiles;
+      }
       return [];
     },
     querySelector() {
       return null;
     },
+    focus() {},
     remove() {},
   };
 }
@@ -150,6 +189,7 @@ function makeBaseState(overrides = {}) {
     },
     myPort: 5,
     latestRecord: null,
+    reservation: null,
     month: {
       count: 6,
       minutes: 920,
@@ -176,8 +216,9 @@ async function flushAsyncTurns(rounds = 8) {
   }
 }
 
-async function bootAppInVm(initialStateOverrides = {}) {
+async function bootAppInVm(initialStateOverrides = {}, customHandlers = {}) {
   let statePayload = makeBaseState(initialStateOverrides);
+  const apiCalls = [];
 
   const elements = new Map();
   const getEl = (id) => {
@@ -271,8 +312,26 @@ async function bootAppInVm(initialStateOverrides = {}) {
     },
   });
 
-  const fetchImpl = async (path) => {
+  const fetchImpl = async (path, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    const parsedBody = options.body ? JSON.parse(options.body) : undefined;
+    apiCalls.push({ path: String(path), method, body: parsedBody });
+
     const cleanPath = String(path).split('?')[0];
+    if (typeof customHandlers[cleanPath] === 'function') {
+      const customRes = await customHandlers[cleanPath]({
+        path: String(path),
+        method,
+        body: parsedBody,
+        getState: () => statePayload,
+        setState: (overrides) => {
+          statePayload = makeBaseState(overrides);
+        },
+      });
+      if (customRes !== undefined) {
+        return jsonResponse(customRes.payload ?? customRes, customRes.status ?? 200);
+      }
+    }
     if (cleanPath === '/api/auth/session') {
       return jsonResponse({ ok: true, authenticated: true, inviteRequired: false });
     }
@@ -330,6 +389,10 @@ async function bootAppInVm(initialStateOverrides = {}) {
   return {
     $: getEl,
     localStorage,
+    apiCalls,
+    setState(nextOverrides) {
+      statePayload = makeBaseState(nextOverrides);
+    },
     async refreshWithState(nextOverrides) {
       statePayload = makeBaseState(nextOverrides);
       await getEl('btn-refresh').dispatch('click');
@@ -484,4 +547,260 @@ test('renderDashboard handles done/error warn dot and pending retry status clean
   assert.equal($('hud-status').textContent, '重试中 3/9');
   assert.equal($('sched-headline').textContent, '等待重试中（已试 3/9 次）');
   assert.equal($('sched-sub').textContent, '5 号口当前充电中，暂不可续充');
+});
+
+test('active reservation in /api/state renders #reserve-panel, updates #hud-status, and #btn-cancel-reserve calls DELETE /api/reserve', async () => {
+  let deleteCalled = 0;
+  const { $, apiCalls } = await bootAppInVm(
+    {
+      reservation: {
+        targetDay: '20261206',
+        devaddress: '50959128',
+        deviceName: '紫金港玉湖',
+        port: '3',
+        amountMode: 'all',
+        createdAt: 1765000000000,
+      },
+      runs: [
+        {
+          ts: 1765000000000,
+          trigger_type: 'reserve',
+          result: 'success',
+          message: '06:05 预约充电成功',
+          devaddress: '50959128',
+          port: '3',
+        },
+      ],
+    },
+    {
+      '/api/reserve': ({ method, setState }) => {
+        if (method === 'DELETE') {
+          deleteCalled += 1;
+          setState({ reservation: null });
+          return { ok: true, reservation: null };
+        }
+        return { payload: { ok: false, error: 'unexpected method' }, status: 405 };
+      },
+    }
+  );
+
+  assert.equal($('reserve-panel').hidden, false, '#reserve-panel must be visible when reservation is active');
+  assert.equal($('reserve-title').textContent, '紫金港玉湖（#50959128）· 03 号口');
+  assert.equal($('reserve-sub').textContent, '按余额充满 · 12-06 06:05 自动通电');
+  assert.equal($('hud-status').textContent, '已预约 06:05 · #3口');
+  assert.ok($('runs-list').innerHTML.includes('06:05 预约 · 50959128 #3'));
+
+  await $('btn-cancel-reserve').dispatch('click');
+  await flushAsyncTurns();
+
+  assert.equal(deleteCalled, 1, 'clicking #btn-cancel-reserve must send DELETE /api/reserve');
+  assert.ok(apiCalls.some((c) => c.path === '/api/reserve' && c.method === 'DELETE'));
+  assert.equal($('reserve-panel').hidden, true, '#reserve-panel must hide after cancellation');
+  assert.equal($('hud-status').textContent, '每日 06:05 值守中');
+});
+
+test('8-digit pile lookup in #devid-input calls /api/station/ports?devids=50959128, opens #station-inspector, and renders night/offline ports', async () => {
+  const { $, apiCalls } = await bootAppInVm(
+    {},
+    {
+      '/api/station/ports': ({ path }) => {
+        assert.equal(path, '/api/station/ports?devids=50959128');
+        return {
+          ok: true,
+          totals: { free: 1, busy: 0, fault: 2, total: 3 },
+          controllers: [
+            {
+              ok: true,
+              address: '50959128',
+              name: '紫金港玉湖东棚',
+              isWorkTime: 0,
+              portSize: 3,
+              free: 1,
+              ports: [
+                { port: 1, code: '0', key: 'free', label: '空闲' },
+                { port: 2, code: '4', key: 'fault', label: '离线' },
+                { port: 3, code: '3', key: 'fault', label: '故障' },
+              ],
+            },
+          ],
+        };
+      },
+    }
+  );
+
+  // Switch via #btn-pick-socket from charge tab first
+  await $('btn-pick-socket').dispatch('click');
+  assert.equal($('view-stations').hidden, false);
+  assert.equal($('stations-overview').hidden, false);
+
+  $('devid-input').value = '50959128';
+  await $('btn-lookup-dev').dispatch('click');
+  await flushAsyncTurns();
+
+  assert.ok(
+    apiCalls.some((c) => c.path === '/api/station/ports?devids=50959128' && c.method === 'GET'),
+    'expected GET /api/station/ports?devids=50959128'
+  );
+  assert.equal($('station-inspector').hidden, false, '#station-inspector should be open');
+  assert.equal($('stations-overview').hidden, true, '#stations-overview should be hidden');
+  assert.equal($('insp-name').textContent, '紫金港玉湖东棚', 'direct lookup should update shed name from controller');
+
+  const stackHtml = $('controllers-stack').innerHTML;
+  assert.ok(stackHtml.includes('夜间暂停时段 · 可直连强开或预约'), 'should render night pause tag when isWorkTime === 0');
+  assert.match(stackHtml, /class="socket-tile offline\s*"[^>]*data-port="2"(?![^>]*disabled)/, 'offline code=4 port must be selectable');
+  assert.match(stackHtml, /class="socket-tile fault\s*"[^>]*data-port="3"[^>]*disabled/, 'hardware fault code=3 port must stay disabled');
+});
+
+test('when /api/charge returns canReserve=true with target, #btn-fallback-reserve appears and clicking it posts to /api/reserve', async () => {
+  const target = {
+    devaddress: '50959128',
+    deviceName: '紫金港玉湖',
+    port: '3',
+    amountMode: 'all',
+  };
+
+  let reservedBody = null;
+  const { $, apiCalls } = await bootAppInVm(
+    {},
+    {
+      '/api/charge': () => ({
+        ok: false,
+        result: 'error',
+        canReserve: true,
+        message: '启动充电未成功：设备无响应（夜间可能断电拉闸）',
+        steps: [{ t: '00:18:02', step: 'charge', level: 'fail', msg: '设备无响应' }],
+        target,
+      }),
+      '/api/reserve': ({ method, body, setState }) => {
+        assert.equal(method, 'POST');
+        reservedBody = body;
+        const reservation = {
+          targetDay: '20261206',
+          devaddress: body.devaddress,
+          deviceName: body.deviceName,
+          port: body.port,
+          amountMode: body.amountMode,
+          createdAt: 1765000001000,
+        };
+        setState({ reservation });
+        return { ok: true, reservation };
+      },
+    }
+  );
+
+  // Trigger manual charge -> confirm modal -> confirm ok
+  await $('btn-charge').dispatch('click');
+  assert.equal($('confirm-modal').hidden, false);
+  await $('confirm-ok').dispatch('click');
+  await flushAsyncTurns();
+
+  assert.equal($('verdict').hidden, false);
+  assert.ok($('verdict').classList.contains('err'));
+  assert.equal($('verdict-actions').hidden, false);
+  assert.equal($('btn-fallback-reserve').hidden, false, '#btn-fallback-reserve must be visible when canReserve is true');
+  assert.equal(
+    $('btn-fallback-reserve').textContent,
+    '转为 06:05 来电自动充（锁定 #50959128 · 03 号口，仅当日一次）'
+  );
+
+  // Click fallback CTA to convert to 06:05 reservation
+  await $('btn-fallback-reserve').dispatch('click');
+  await flushAsyncTurns();
+
+  assert.deepEqual(reservedBody, {
+    devaddress: '50959128',
+    port: '3',
+    amountMode: 'all',
+    deviceName: '紫金港玉湖',
+  });
+  assert.ok(apiCalls.some((c) => c.path === '/api/reserve' && c.method === 'POST'));
+  assert.equal($('btn-fallback-reserve').hidden, true, '#btn-fallback-reserve should hide after reserving');
+  assert.ok($('verdict').classList.contains('ok'));
+  assert.equal(
+    $('verdict').textContent,
+    '已锁定 紫金港玉湖 · 3 号口！06:05 恢复供电后将自动为你启动充电（仅生效一次）'
+  );
+  assert.equal($('reserve-panel').hidden, false, 'refreshAll should surface active reservation panel');
+  assert.equal($('hud-status').textContent, '已预约 06:05 · #3口');
+});
+
+test('QR link extraction, #station-search Enter lookup, and offline socket selection -> #btn-reserve-direct flow', async () => {
+  let postedReserve = null;
+  const { $, apiCalls } = await bootAppInVm(
+    {},
+    {
+      '/api/station/ports': ({ path }) => {
+        const dev = path.split('devids=')[1];
+        return {
+          ok: true,
+          totals: { free: 0, busy: 0, fault: 2, total: 2 },
+          controllers: [
+            {
+              ok: true,
+              address: dev,
+              name: '紫金港丹青北棚',
+              isWorkTime: 0,
+              portSize: 2,
+              free: 0,
+              ports: [
+                { port: 6, code: '4', key: 'fault', label: '离线' },
+                { port: 7, code: '1', key: 'busy', label: '充电中' },
+              ],
+            },
+          ],
+        };
+      },
+      '/api/reserve': ({ method, body, setState }) => {
+        assert.equal(method, 'POST');
+        postedReserve = body;
+        const reservation = {
+          targetDay: '20261206',
+          devaddress: body.devaddress,
+          deviceName: body.deviceName,
+          port: body.port,
+          amountMode: body.amountMode,
+          createdAt: 1765000002000,
+        };
+        setState({ reservation });
+        return { ok: true, reservation };
+      },
+    }
+  );
+
+  // 1. Paste full Neptune QR URL with employeeId & devaddress into #devid-input
+  $('devid-input').value = 'https://www.szlzxn.cn/wx/indexn.html?employeeId=1063803&devaddress=50881234';
+  await $('btn-lookup-dev').dispatch('click');
+  await flushAsyncTurns();
+  assert.ok(apiCalls.some((c) => c.path === '/api/station/ports?devids=50881234'));
+
+  // 2. Select offline socket #06 and reserve for 06:05 via #btn-reserve-direct
+  const selectableTiles = $('controllers-stack').querySelectorAll('.socket-tile.free, .socket-tile.offline');
+  assert.equal(selectableTiles.length, 1);
+  assert.equal(selectableTiles[0].dataset.port, '6');
+
+  await selectableTiles[0].dispatch('click');
+  assert.equal($('socket-action-box').hidden, false);
+  assert.equal($('sel-socket-title').textContent, '紫金港丹青北棚（#50881234）· 06 号口');
+
+  await $('btn-reserve-direct').dispatch('click');
+  assert.equal($('confirm-modal').hidden, false);
+  assert.equal($('confirm-title').textContent, '确认预约 06:05 来电自动充？');
+
+  await $('confirm-ok').dispatch('click');
+  await flushAsyncTurns();
+
+  assert.deepEqual(postedReserve, {
+    devaddress: '50881234',
+    port: '6',
+    amountMode: 'all',
+    deviceName: '紫金港丹青北棚',
+  });
+  assert.equal($('view-charge').hidden, false, 'should switch to #view-charge after reserving');
+  assert.equal($('verdict').textContent, '已锁定 紫金港丹青北棚 · 6 号口！06:05 恢复供电后将自动为你启动充电（仅生效一次）');
+
+  // 3. Pure 8-digit number in #station-search + Enter triggers direct lookup
+  $('station-search').value = '50559158';
+  await $('station-search').dispatch('keydown', { key: 'Enter' });
+  await flushAsyncTurns();
+  assert.ok(apiCalls.some((c) => c.path === '/api/station/ports?devids=50559158'));
 });

@@ -29,6 +29,8 @@
     <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0V7Z"/><path d="M12 17v5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></symbol>
   </svg>
 
   <!-- ==================== 门禁：曜石液态玻璃登录舱 ==================== -->
@@ -175,6 +177,25 @@
             <input type="search" id="station-search" placeholder="搜索紫金港/玉泉点位（如 玉湖、留学生、医学院）" autocomplete="off" />
           </div>
 
+          <div class="direct-dev-wrap">
+            <div class="direct-dev-bar" id="direct-dev-bar">
+              <svg class="ic ic-sm direct-dev-ic" aria-hidden="true"><use href="#i-plug"/></svg>
+              <input
+                type="text"
+                id="devid-input"
+                inputmode="numeric"
+                maxlength="64"
+                placeholder="输入 8 位桩号直查 12 口（如 50959128）"
+                autocomplete="off"
+              />
+              <button type="button" class="btn btn-lookup btn-sm" id="btn-lookup-dev">点选插座</button>
+            </div>
+            <div class="quick-dev-row" id="quick-dev-row" hidden>
+              <button type="button" class="quick-dev-chip" id="btn-quick-dev">常用桩 #—</button>
+            </div>
+            <p class="devid-err" id="devid-err" role="alert" hidden></p>
+          </div>
+
           <div class="filter-strip" id="zju-filter">
             <button type="button" class="pill-chip is-active" data-f="all">全部 <em id="zju-c-all">0</em></button>
             <button type="button" class="pill-chip" data-f="free">有空位 <em id="zju-c-free">0</em></button>
@@ -217,11 +238,11 @@
             </div>
           </div>
 
-          <!-- 点选任意空闲插座后的内联充电操作舱 -->
+          <!-- 点选任意空闲或离线插座后的内联充电/预约操作舱 -->
           <div class="socket-Order-box" id="socket-action-box" hidden>
             <div class="socket-order-top">
               <div>
-                <span class="eyebrow">已锁定空闲物理插座</span>
+                <span class="eyebrow" id="sel-socket-eyebrow">已锁定空闲物理插座</span>
                 <strong id="sel-socket-title">—</strong>
               </div>
               <button type="button" class="mini-btn" id="btn-copy-dev">
@@ -235,15 +256,22 @@
                 <button type="button" class="seg-item" data-amt="200">2元</button>
                 <button type="button" class="seg-item" data-amt="100">1元</button>
               </div>
-              <button type="button" class="btn btn-glow btn-sm" id="btn-direct-charge">
-                <svg class="ic ic-sm" aria-hidden="true"><use href="#i-bolt"/></svg>
-                <span>在此口启动充电</span>
-              </button>
+              <div class="socket-order-btns">
+                <button type="button" class="btn btn-glow btn-sm" id="btn-direct-charge">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#i-bolt"/></svg>
+                  <span>在此口启动充电</span>
+                </button>
+                <button type="button" class="btn btn-reserve btn-sm" id="btn-reserve-direct">
+                  <svg class="ic ic-sm" aria-hidden="true"><use href="#i-clock"/></svg>
+                  <span>预约 06:05 充</span>
+                </button>
+              </div>
             </div>
           </div>
 
           <div class="socket-legend">
-            <span><i class="dot free"></i>空闲(可点选充电)</span>
+            <span><i class="dot free"></i>空闲(可点选)</span>
+            <span><i class="dot offline"></i>离线(可强开/预约)</span>
             <span><i class="dot busy"></i>充电中</span>
             <span><i class="dot float"></i>浮充</span>
             <span><i class="dot fault"></i>故障</span>
@@ -285,6 +313,16 @@
           </label>
         </div>
 
+        <!-- 06:05 来电自动充单次预约卡 -->
+        <div class="panel-box reserve-panel" id="reserve-panel" hidden>
+          <div class="reserve-info">
+            <span class="eyebrow reserve-eyebrow">06:05 来电自动充预约（仅生效一次）</span>
+            <strong id="reserve-title">—</strong>
+            <span id="reserve-sub">—</span>
+          </div>
+          <button type="button" class="mini-btn mini-btn-danger" id="btn-cancel-reserve">取消预约</button>
+        </div>
+
         <!-- 上次充电桩一键透视入口 -->
         <button type="button" class="panel-box last-port-jump" id="btn-jump-my-station" hidden>
           <div>
@@ -324,6 +362,10 @@
             <svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg>
             <span>检测昨晚断电并立即续充</span>
           </button>
+          <button class="btn btn-socket-entry btn-block" type="button" id="btn-pick-socket">
+            <svg class="ic ic-sm" aria-hidden="true"><use href="#i-plug"/></svg>
+            <span>点选插座（选空口 / 输 8 位桩号）</span>
+          </button>
           <div class="btn-row">
             <button class="btn btn-ghost" type="button" id="btn-detect">仅检测(不扣费)</button>
             <button class="btn btn-ghost" type="button" id="btn-force">强制原口续充</button>
@@ -332,6 +374,9 @@
 
         <div class="stepper" id="stepper" hidden></div>
         <div class="verdict" id="verdict" hidden></div>
+        <div class="verdict-actions" id="verdict-actions" hidden>
+          <button type="button" class="btn btn-reserve-cta btn-block" id="btn-fallback-reserve" hidden></button>
+        </div>
       </div>
 
       <!-- 视图 3：执行记录与账单 -->
