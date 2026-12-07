@@ -84,7 +84,7 @@ test('1-based physical port maps to portstatur[N - 1] including port 12', () => 
   assert.equal(getPortStatus(portstatur, 13), null);
 });
 
-test('buildChargeParams handles measure=1/2/0 and keeps physical port unchanged', () => {
+test('buildChargeParams handles measure=1/2/0 and zero-pads 1-based ports 01..09', () => {
   assert.equal(DEFAULT_CONFIRM_ATTEMPTS, 12);
 
   // measure 缺省或为 1（电量计量模式，浙大 devtypeid=40 默认）
@@ -114,11 +114,11 @@ test('buildChargeParams handles measure=1/2/0 and keeps physical port unchanged'
   assert.equal(paramsOneYuan.money, 7);
   assert.equal(paramsOneYuan.yuan7, 1);
   assert.equal(paramsOneYuan.beforemoney, 699);
-  assert.equal(paramsOneYuan.port, '5');
+  assert.equal(paramsOneYuan.port, '05');
 
   const paramsTwoYuan = buildChargeParams({
     devaddress: '60459130',
-    port: '08',
+    port: '8',
     beforemoney: 699,
     deviceInfo: { measure: '1' },
     areaId: 6,
@@ -127,6 +127,7 @@ test('buildChargeParams handles measure=1/2/0 and keeps physical port unchanged'
   });
   assert.equal(paramsTwoYuan.money, 7);
   assert.equal(paramsTwoYuan.yuan7, 2);
+  assert.equal(paramsTwoYuan.port, '08');
 
   const paramsNumericCents = buildChargeParams({
     devaddress: '60459130',
@@ -1358,7 +1359,7 @@ test('runScheduledAutoCharge executes one-time reservation for auto_enabled=0 an
   assert.equal(cron0605.processed, 2);
   assert.equal(chargeOrders.length, 1);
   assert.equal(chargeOrders[0].devaddress, '50959128');
-  assert.equal(chargeOrders[0].port, '4');
+  assert.equal(chargeOrders[0].port, '04');
   assert.equal(chargeOrders[0].money, '7');
   assert.equal(chargeOrders[0].yuan7, '2');
 
@@ -1395,7 +1396,7 @@ test('runScheduledAutoCharge executes one-time reservation for auto_enabled=0 an
   });
   assert.equal(cron0610.processed, 1);
   assert.equal(chargeOrders.length, 2);
-  assert.equal(chargeOrders[1].port, '9');
+  assert.equal(chargeOrders[1].port, '09');
   assert.equal(await getUserReservation({ db, uid: uMorning.uid, nowMs: bjToTs(2026, 12, 7, 6, 11) }), null);
 
   // 06:15 第三轮 Cron：两人均已完成且预约均已清空，0 人被处理

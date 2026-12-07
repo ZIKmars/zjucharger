@@ -17,11 +17,21 @@ export const CONFIRM_INTERVAL_MS = 6000;
 export const DEFAULT_CONFIRM_ATTEMPTS = 12;
 
 export const END_TYPES = {
-  0: { key: 'abnormal', label: '异常结束' },
-  1: { key: 'normal', label: '正常结束' },
-  2: { key: 'full', label: '充满自停' },
-  3: { key: 'manual', label: '手动结束' },
-  4: { key: 'fault', label: '故障结束' },
+  0: { key: 'full', label: '充满结束' },
+  1: { key: 'normal', label: '拔掉或功率过低' },
+  2: { key: 'fault', label: '过载结束' },
+  3: { key: 'abnormal', label: '充电异常结束' },
+  4: { key: 'fault', label: '计量异常结束' },
+  5: { key: 'manual', label: '主动停止' },
+  6: { key: 'abnormal', label: '无效订单（网络差）' },
+  7: { key: 'normal', label: '时间用完' },
+  8: { key: 'manual', label: '后台结束' },
+  9: { key: 'abnormal', label: '无效订单（未插插座）' },
+  12: { key: 'fault', label: '端口被占用' },
+  13: { key: 'normal', label: '电量用完' },
+  14: { key: 'fault', label: '保险丝故障' },
+  15: { key: 'fault', label: '继电器故障' },
+  16: { key: 'normal', label: '余额用完' },
   39: { key: 'poweroff', label: '断电结束' },
 };
 
@@ -161,7 +171,7 @@ export function parseDevicePorts(portstatur) {
  * - measure=1（电量计量模式，浙大 devtypeid=40 默认）：money=7，yuan7=0(充满)/1(1元)/2(2元)
  * - measure=2（mergeMeterage）：money=5(充满)/1(1元)/2(2元)，yuan7=59
  * - measure=0（非计量 dollarCharge）：money=7(充满)/1(1元)/2(2元)，yuan7=0
- * - port 保持原始 1-based 物理端口号（如 "1".."12"），不做减 1
+ * - port 保持 1-based 物理端口号并按尼普顿官方 H5 规则两位补零（"01".."09", "10".."12"），避免 1~9 号口被后台按无效订单(endtype=6)作废
  */
 export function buildChargeParams({
   devaddress,
@@ -174,7 +184,10 @@ export function buildChargeParams({
 }) {
   const devInfo = deviceInfo || {};
   const portNum = Number.parseInt(String(port), 10);
-  const normalizedPort = Number.isInteger(portNum) && portNum > 0 ? String(portNum) : String(port);
+  const normalizedPort =
+    Number.isInteger(portNum) && portNum > 0
+      ? String(portNum).padStart(2, '0')
+      : String(port);
 
   const rawMeasure = devInfo.measure;
   const parsedMeasure =
